@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import firebaseConfig from './firebase-applet-config.json';
 import type {
   DiplomaticMeetingContext,
   DiplomaticMeetingOutcome,
@@ -17,7 +16,15 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const ADMIN_EMAIL = 'santiagosorioax@gmail.com';
-const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+const FIREBASE_PROJECT_ID = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    return (parsed.projectId || '').trim();
+  } catch {
+    return '';
+  }
+})();
 const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
