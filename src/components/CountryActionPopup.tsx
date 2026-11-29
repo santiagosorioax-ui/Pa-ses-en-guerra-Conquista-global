@@ -22,7 +22,6 @@ import {
   canReachToAttack,
   getAllies,
   getAllianceRelThreshold,
-  getArmyCap,
   getCountryName,
   getEnemies,
   getGiftMoneyPerRel,
@@ -107,8 +106,6 @@ export function CountryActionPopup({
   const targetAllies = getAllies(sim, target.id);
   const playerEnemies = getEnemies(sim, player.id);
   const targetEnemies = getEnemies(sim, target.id);
-  const playerArmyCap = getArmyCap(player, sim.difficulty);
-  const targetArmyCap = getArmyCap(target, sim.difficulty);
 
   const canHoldMeeting = target.alive && player.alive && !humanOwner && rel >= MIN_MEETING_RELATION;
   const canBuildPort = hasCoast(sim, player.id);
@@ -173,8 +170,8 @@ export function CountryActionPopup({
     },
     {
       label: 'Ejército activo',
-      yours: `${Math.round(player.army).toLocaleString('es-ES')} / ${playerArmyCap.toLocaleString('es-ES')}`,
-      theirs: `${Math.round(target.army).toLocaleString('es-ES')} / ${targetArmyCap.toLocaleString('es-ES')}`,
+      yours: `${Math.round(player.army).toLocaleString('es-ES')}`,
+      theirs: `${Math.round(target.army).toLocaleString('es-ES')}`,
       accentTheirs: 'text-rose-300',
     },
     {
