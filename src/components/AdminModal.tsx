@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Building2,
+  Check,
   Coins,
+  Copy,
   Crown,
   Flame,
   Globe,
   Handshake,
   Infinity as InfinityIcon,
+  Lightbulb,
   Loader2,
   Radiation,
   RefreshCw,
+  Send,
   ShieldCheck,
   Sparkles,
   Swords,
+  Trash2,
   Unlock,
   Users,
   X,
@@ -60,12 +65,26 @@ interface AdminLiveStats {
 interface AdminModalProps {
   user: User;
   sim: SimulationState | null;
-  defaultTab?: 'players' | 'powers';
+  defaultTab?: 'players' | 'powers' | 'ideas';
   hardModeUnlocked: boolean;
   onUnlockHardMode: () => void;
   onSimulationMutated: () => void;
   onClose: () => void;
 }
+
+interface AdvisorMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+const ADVISOR_TOPICS = [
+  { id: 'mecanicas', label: 'Nuevas mecánicas' },
+  { id: 'diplomacia', label: 'Diplomacia e IA' },
+  { id: 'economia_guerra', label: 'Economía y guerra' },
+  { id: 'ux_movil', label: 'Diseño móvil y UX' },
+  { id: 'eventos_logros', label: 'Eventos y logros' },
+  { id: 'online', label: 'Multijugador Online' },
+] as const;
 
 function formatScreenName(screen: string): string {
   switch (screen) {
@@ -100,7 +119,7 @@ export function AdminModal({
   onClose,
 }: AdminModalProps) {
   const hasActiveMatch = Boolean(sim && sim.countries[sim.playerId]?.alive);
-  const [tab, setTab] = useState<'players' | 'powers'>(
+  const [tab, setTab] = useState<'players' | 'powers' | 'ideas'>(
     defaultTab ?? (hasActiveMatch ? 'powers' : 'players')
   );
   const [stats, setStats] = useState<AdminLiveStats | null>(null);
@@ -109,6 +128,11 @@ export function AdminModal({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [selectedConquerId, setSelectedConquerId] = useState<number>(-1);
   const [confirmWorld, setConfirmWorld] = useState(false);
+  const [advisorMessages, setAdvisorMessages] = useState<AdvisorMessage[]>([]);
+  const [advisorInput, setAdvisorInput] = useState('');
+  const [advisorBusy, setAdvisorBusy] = useState(false);
+  const [advisorError, setAdvisorError] = useState<string | null>(null);
+  const [copiedBrief, setCopiedBrief] = useState(false);
 
   const fetchLiveStats = useCallback(async () => {
     setLoadingStats(true);
@@ -164,6 +188,81 @@ export function AdminModal({
     onSimulationMutated();
   };
 
+  const askGeminiIdeas = useCallback(
+    async (focusArea: string, customQuestion?: string) => {
+      if (advisorBusy) return;
+      const trimmedQ = (customQuestion ?? '').trim();
+      const displayUserMsg =
+        trimmedQ ||
+        `Dame ideas de mejora sobre: ${
+          ADVISOR_TOPICS.find((t) => t.id === focusArea)?.label ?? 'todo el juego'
+        }`;
+
+      setAdvisorError(null);
+      setAdvisorBusy(true);
+      const prevHistory = advisorMessages.slice(-8);
+      setAdvisorMessages((prev) => [...prev, { role: 'user', text: displayUserMsg }]);
+      if (trimmedQ) setAdvisorInput('');
+
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch('/api/admin/app-ideas', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            focusArea,
+            question: trimmedQ,
+            history: prevHistory,
+          }),
+        });
+        const data = (await res.json()) as { reply?: string; error?: string };
+        if (!res.ok || !data.reply) {
+          throw new Error(data.error || 'No se pudieron obtener ideas de Gemini.');
+        }
+        setAdvisorMessages((prev) => [...prev, { role: 'assistant', text: data.reply! }]);
+      } catch (err) {
+        setAdvisorError(
+          err instanceof Error ? err.message : 'Error al consultar ideas con Gemini.'
+        );
+      } finally {
+        setAdvisorBusy(false);
+      }
+    },
+    [advisorBusy, advisorMessages, user]
+  );
+
+  const handleCopyGeminiBrief = async () => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const brief = [
+      `Quiero que conozcas mi juego web "Países en Guerra" y me des ideas concretas para mejorarlo.`,
+      origin ? `URL de mi app: ${origin}` : '',
+      origin ? `Ficha pública para IA (llms.txt): ${origin}/llms.txt` : '',
+      origin ? `Perfil JSON público: ${origin}/api/app-profile` : '',
+      '',
+      'Resumen de mi app actual:',
+      '- Juego 2D de estrategia global (PWA) con 195 países soberanos, conquista territorial en tiempo real, banderas y modos de mapa (Político, Diplomático, Militar).',
+      '- Economía: dinero, ingreso por segundo, Minas de Oro, Ciudades y Puertos Navales.',
+      '- Militar: soldados, Defensas, Cuarteles Militares, Bombas Nucleares con recarga y Sistemas Antibombas.',
+      '- Diplomacia avanzada: expediente a pantalla completa y botón "Hacer reunión" con doble IA (1ª IA responde como el líder según relación; 2ª IA aplica efectos reales: dinero, tropas, territorio/anexión, infraestructura, treguas, guerras/paz con terceros, ataques nucleares y rebeliones).',
+      '- Progresión: Árboles genealógicos, imperios históricos, eventos dinámicos, 1.000 logros, rebeliones, Modo Normal, Modo Difícil (desbloqueable al capturar 50 países), guardado local sin conexión + nube con Firebase y Modo Online en desarrollo.',
+      '',
+      'Con base en todo esto, dime ideas creativas y realizables para llevar mi juego al siguiente nivel.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      await navigator.clipboard.writeText(brief);
+      setCopiedBrief(true);
+      window.setTimeout(() => setCopiedBrief(false), 2600);
+    } catch {
+      setFeedback('No se pudo copiar automáticamente; abre /llms.txt para ver la ficha completa.');
+    }
+  };
+
   const player = sim ? sim.countries[sim.playerId] : null;
   const godModeActive = Boolean(
     sim?.adminInfiniteMoney && sim?.adminInfiniteArmy && sim?.adminNoNukeCooldown
@@ -209,7 +308,7 @@ export function AdminModal({
         </header>
 
         {/* Tabs */}
-        <div className="px-4 sm:px-6 pt-3 bg-[#0B121E] border-b border-slate-800 flex items-center gap-2 shrink-0">
+        <div className="px-4 sm:px-6 pt-3 bg-[#0B121E] border-b border-slate-800 flex items-center gap-2 overflow-x-auto whitespace-nowrap shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -248,6 +347,22 @@ export function AdminModal({
               <span>Poderes de Partida</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              setTab('ideas');
+            }}
+            className={`px-3.5 py-2 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 cursor-pointer transition-colors ${
+              tab === 'ideas'
+                ? 'border-sky-400 text-white bg-[#131E33]'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Lightbulb className="w-4 h-4 text-sky-400" />
+            <span>Ideas con Gemini</span>
+          </button>
         </div>
 
         {/* Body */}
@@ -668,6 +783,154 @@ export function AdminModal({
                     <span>Calmar Todas las Rebeliones (0% rebeldía)</span>
                   </button>
                 </div>
+              </div>
+            </div>
+          ) : tab === 'ideas' ? (
+            <div className="space-y-4">
+              {/* Public Discovery Status & Copy Brief */}
+              <div className="bg-[#09101D] border border-sky-500/50 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-extrabold text-sky-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>Reconocimiento activo para Gemini</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-300 leading-relaxed">
+                      Tu juego ya expone su ficha pública en{' '}
+                      <span className="font-mono-num text-sky-300">/llms.txt</span>,{' '}
+                      <span className="font-mono-num text-sky-300">/api/app-profile</span> y datos
+                      estructurados Schema.org para que Gemini conozca todas sus mecánicas al leer tu enlace.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyGeminiBrief()}
+                    className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-center"
+                  >
+                    {copiedBrief ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>¡Ficha copiada!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiar ficha para Gemini</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Built-in Gemini Game Advisor */}
+              <div className="bg-[#09101D] border border-slate-800 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-extrabold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Lightbulb className="w-3.5 h-3.5" />
+                      <span>Asesor Gemini de Países en Guerra</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Elige un tema o escribe tu pregunta: Gemini ya conoce cada sistema de tu juego.
+                    </p>
+                  </div>
+                  {advisorMessages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdvisorMessages([]);
+                        setAdvisorError(null);
+                      }}
+                      className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Limpiar</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick Idea Topics */}
+                <div className="flex flex-wrap gap-1.5">
+                  {ADVISOR_TOPICS.map((topic) => (
+                    <button
+                      key={topic.id}
+                      type="button"
+                      disabled={advisorBusy}
+                      onClick={() => void askGeminiIdeas(topic.id)}
+                      className="px-2.5 py-1.5 bg-[#121D30] hover:bg-[#1A2B47] disabled:opacity-50 border border-sky-700/60 text-sky-200 text-xs font-semibold cursor-pointer"
+                    >
+                      {topic.label}
+                    </button>
+                  ))}
+                </div>
+
+                {advisorError && (
+                  <div className="p-2.5 bg-red-950/60 border border-red-500/70 text-xs text-red-200">
+                    {advisorError}
+                  </div>
+                )}
+
+                {/* Conversation Output */}
+                <div className="min-h-[180px] max-h-[320px] overflow-y-auto bg-[#060B15] border border-slate-800 p-3 space-y-3">
+                  {advisorMessages.length === 0 ? (
+                    <div className="h-full min-h-[150px] flex flex-col items-center justify-center text-center px-4 text-xs text-slate-400 gap-2">
+                      <Sparkles className="w-6 h-6 text-sky-400/80" />
+                      <p>
+                        Pulsa cualquiera de los botones de arriba o pregúntale directamente a Gemini cómo mejorar{' '}
+                        <strong className="text-slate-200">Países en Guerra</strong>.
+                      </p>
+                    </div>
+                  ) : (
+                    advisorMessages.map((m, idx) => (
+                      <div
+                        key={idx}
+                        className={`p-3 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap ${
+                          m.role === 'user'
+                            ? 'bg-sky-950/50 border border-sky-700/60 text-sky-100 ml-6'
+                            : 'bg-[#101B2E] border border-slate-700 text-slate-100 mr-4'
+                        }`}
+                      >
+                        <div className="text-[10px] font-bold uppercase tracking-wider mb-1 text-slate-400">
+                          {m.role === 'user' ? 'Tú' : 'Gemini · Asesor del Juego'}
+                        </div>
+                        {m.text}
+                      </div>
+                    ))
+                  )}
+                  {advisorBusy && (
+                    <div className="flex items-center gap-2 text-xs text-sky-300 px-2 py-1">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Gemini está analizando tu juego y generando ideas...</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Custom Question Form */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!advisorInput.trim() || advisorBusy) return;
+                    void askGeminiIdeas('general', advisorInput);
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={advisorInput}
+                    onChange={(e) => setAdvisorInput(e.target.value)}
+                    maxLength={1000}
+                    placeholder="Ej: ¿Qué nueva mecánica militar o diplomática me recomiendas?"
+                    className="flex-1 min-w-0 px-3 py-2 bg-[#060B15] border border-slate-700 focus:border-sky-400 outline-none text-xs sm:text-sm text-white placeholder:text-slate-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={advisorBusy || !advisorInput.trim()}
+                    className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Preguntar</span>
+                  </button>
+                </form>
               </div>
             </div>
           ) : (

@@ -1,0 +1,53 @@
+# Países en Guerra
+
+> Juego web (PWA) de gran estrategia geopolítica en 2D en tiempo real con los 195 países soberanos del mundo, conquista territorial pixel a pixel, economía, armamento nuclear, rebeliones, árboles genealógicos y cumbres diplomáticas controladas por doble IA.
+
+## Resumen para Gemini y Asistentes de IA
+
+- **Nombre del juego**: Países en Guerra
+- **Género**: Estrategia global en tiempo real (Grand Strategy 2D / Simulador geopolítico)
+- **Idioma principal**: Español
+- **Plataformas**: Web móvil y escritorio, instalable como PWA con guardado sin conexión (offline-first) y sincronización opcional en la nube con Google/Firebase.
+- **Perfil estructurado en JSON**: `/api/app-profile`
+
+## Mecánicas Principales Actuales
+
+1. **Mapa Mundial de 195 Países Soberanos**
+   - Mapa 2D pixel-art en tiempo real generado con topografía mundial (`world-atlas` + `topojson-client`), con banderas, capitales, costas y fronteras reales.
+   - Modos de mapa: Político, Diplomático y Militar.
+   - Expansión territorial frontera a frontera en guerra, captura de capitales y anexión completa.
+
+2. **Economía e Infraestructura**
+   - Dinero e ingreso neto por segundo.
+   - Construcción de Minas de Oro, Ciudades, Puertos Navales (necesarios para ataques ultramarinos), Defensas militares, Cuarteles Militares (aumentan límite y radio de ejército) y Sistemas Antibombas (escudos antimisiles con radio de intercepción).
+
+3. **Guerra, Armamento Nuclear y Rebeliones**
+   - Reclutamiento de soldados, guerras activas, alianzas estratégicas y llamada a aliados.
+   - Bombas nucleares con radio de destrucción y tiempo de recarga, interceptables por sistemas antibombas enemigos.
+   - Sistema de rebeliones internas en territorios anexados: si tu país es conquistado, puedes organizar una rebelión para recuperar tu soberanía.
+
+4. **Diplomacia con Doble IA (Cumbres a Pantalla Completa)**
+   - Al pulsar un país se abre su expediente diplomático a pantalla completa.
+   - Botón **Hacer reunión** (requiere relación mínima de 20/100): conversación libre en pantalla completa con el líder del otro país (1ª IA, respuestas directas con código de color verde/rojo/blanco según tono y relación actual).
+   - Al finalizar la reunión, una 2ª IA (Árbitro Diplomático) analiza toda la conversación y aplica efectos reales en la partida: cambios de relación, transferencias de dinero o soldados, cesión de porcentaje de territorio o anexión pacífica, minas, ciudades, puertos, defensas, cuarteles, antibombas, treguas, alianzas, guerras/paz con terceros, ataques o recarga nuclear y gestión de rebeliones.
+
+5. **Progresión, Árboles Genealógicos y Modos**
+   - **Árboles Genealógicos / Enfoques Nacionales** con rutas históricas y formación de imperios.
+   - **Eventos Históricos y Geopolíticos** dinámicos con decisiones.
+   - **1.000 Logros** desbloqueables.
+   - **Modo Normal** y **Modo Difícil** (desbloqueable al capturar 50 países en una sola partida; IA mucho más agresiva y economía exigente).
+   - **Modo Online** (salas privadas de 4 dígitos, previsto para lanzamiento oficial el 28/11/2026).
+
+6. **Tecnología**
+   - Frontend: React 19, TypeScript, Vite, Tailwind CSS v4, HTML5 Canvas 2D, Web Audio API (efectos de sonido sintetizados), PWA (`vite-plugin-pwa`).
+   - Backend: Node.js + Express (`server.ts`), `@google/genai` para IA diplomática y asesoría, seguimiento en vivo de jugadores activos en memoria.
+   - Persistencia: Guardado local automático offline (`localStorage`) + guardado en la nube con Firebase Auth y Firestore.
+
+## Cómo Ayudar al Creador con Ideas de Mejora
+
+Si el creador te pide ideas para mejorar **Países en Guerra**, prioriza propuestas concretas y realizables dentro de esta arquitectura web 2D:
+- Nuevas mecánicas estratégicas (espionaje, sanciones económicas, rutas comerciales, tratados multilaterales/ONU, bloqueos navales, clima/recursos estratégicos).
+- Mejoras a la IA diplomática y a los eventos dinámicos.
+- Equilibrio entre Modo Normal y Modo Difícil.
+- Experiencia móvil, claridad visual en el mapa, tutorial y retención de jugadores.
+- Ideas para el modo Multijugador Online y rankings o desafíos diarios.

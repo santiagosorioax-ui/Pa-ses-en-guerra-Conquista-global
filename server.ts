@@ -560,6 +560,174 @@ async function startServer() {
     });
   });
 
+  const APP_PUBLIC_PROFILE = {
+    name: 'Países en Guerra',
+    alternateName: 'Pixel Imperium: Conquista Global',
+    language: 'es',
+    genre: ['Grand Strategy 2D', 'Geopolitical Simulation', 'Real-Time Strategy'],
+    summary:
+      'Juego web (PWA) de estrategia global en 2D en tiempo real con los 195 países soberanos del mundo, conquista territorial pixel a pixel, economía, armamento nuclear, rebeliones, árboles genealógicos, 1.000 logros y cumbres diplomáticas controladas por doble IA.',
+    playableCountries: 195,
+    gameModes: [
+      { id: 'normal', name: 'Modo Normal', description: 'Campaña clásica con relaciones geopolíticas reales y economía equilibrada.' },
+      { id: 'hard', name: 'Modo Difícil', description: 'Desbloqueable al capturar 50 países en una sola partida; ejércitos masivos e IA implacable.' },
+      { id: 'online', name: 'Modo Online', description: 'Salas privadas de 4 dígitos para multijugador en vivo (lanzamiento 28/11/2026).' },
+    ],
+    coreSystems: [
+      'Mapa mundial 2D pixel-art interactivo (modos Político, Diplomático y Militar)',
+      'Conquista territorial en tiempo real frontera a frontera y captura de capitales',
+      'Economía con dinero en vivo, ingresos por segundo, Minas de Oro, Ciudades y Puertos Navales',
+      'Militar con reclutamiento, Defensas, Cuarteles Militares, Bombas Nucleares y Sistemas Antibombas',
+      'Cumbres diplomáticas a pantalla completa con doble IA (líder + árbitro que aplica efectos reales: dinero, soldados, cesión de territorio, anexión, infraestructura, treguas, alianzas, guerras/paz con terceros, ataques nucleares y rebeliones)',
+      'Árboles genealógicos nacionales, imperios históricos, eventos dinámicos y 1.000 logros',
+      'Sistema de rebeliones para territorios anexados y recuperación de soberanía',
+      'PWA instalable offline-first con guardado local automático y sincronización opcional con Google/Firebase',
+    ],
+    techStack: {
+      frontend: ['React 19', 'TypeScript', 'Vite', 'Tailwind CSS v4', 'HTML5 Canvas 2D', 'Web Audio API', 'vite-plugin-pwa'],
+      backend: ['Node.js', 'Express', '@google/genai', 'Firebase Auth', 'Firestore'],
+    },
+    discovery: {
+      llmsTxt: '/llms.txt',
+      robotsTxt: '/robots.txt',
+      sitemapXml: '/sitemap.xml',
+      appProfileJson: '/api/app-profile',
+    },
+  };
+
+  // Public read-only app discovery profile so Gemini and external tools recognize the game
+  app.get('/api/app-profile', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json(APP_PUBLIC_PROFILE);
+  });
+
+  // Admin-only Gemini Game Design & Improvement Advisor (knows the entire app)
+  app.post('/api/admin/app-ideas', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      res.status(401).json({ error: 'No autorizado.' });
+      return;
+    }
+
+    const claims = await verifyAdminFirebaseToken(match[1].trim());
+    if (!claims) {
+      res.status(403).json({ error: 'Acceso restringido al administrador.' });
+      return;
+    }
+
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+        focusArea?: unknown;
+        question?: unknown;
+        history?: unknown;
+      };
+
+      const allowedFocusAreas: Record<string, string> = {
+        general: 'Mejoras generales de alto impacto para todo el juego',
+        mecanicas: 'Nuevas mecánicas estratégicas y jugabilidad en el mapa 2D',
+        diplomacia: 'Mejoras al sistema de cumbres diplomáticas con doble IA',
+        economia_guerra: 'Balance de economía, ejército, cuarteles, armas nucleares y Modo Difícil',
+        ux_movil: 'Diseño visual, interfaz móvil, claridad del mapa y retención de jugadores',
+        eventos_logros: 'Eventos históricos, árboles genealógicos, rebeliones y logros',
+        online: 'Ideas para el modo Multijugador Online, salas y competitividad',
+      };
+
+      const focusKey =
+        typeof body.focusArea === 'string' && body.focusArea in allowedFocusAreas
+          ? body.focusArea
+          : 'general';
+      const rawQuestion = typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
+      const rawHistory = Array.isArray(body.history) ? body.history.slice(-8) : [];
+      const sanitizedHistory: Array<{ role: 'user' | 'model'; text: string }> = [];
+      for (const item of rawHistory) {
+        if (!item || typeof item !== 'object') continue;
+        const entry = item as { role?: unknown; text?: unknown };
+        const text = typeof entry.text === 'string' ? entry.text.trim().slice(0, 1200) : '';
+        if (!text) continue;
+        sanitizedHistory.push({
+          role: entry.role === 'assistant' ? 'model' : 'user',
+          text,
+        });
+      }
+
+      let llmsContext = '';
+      try {
+        const llmsPath = path.resolve(__dirname, 'public', 'llms.txt');
+        if (fs.existsSync(llmsPath)) {
+          llmsContext = fs.readFileSync(llmsPath, 'utf8').slice(0, 6000);
+        }
+      } catch {
+        // Fallback to APP_PUBLIC_PROFILE below
+      }
+
+      const systemInstruction = [
+        'Eres el Asesor Creativo y Diseñador Senior de Videojuegos de "Países en Guerra", trabajando directamente con su creador.',
+        'Ya conoces la aplicación completa por dentro. Esta es la ficha real y actualizada de la app:',
+        llmsContext || JSON.stringify(APP_PUBLIC_PROFILE, null, 2),
+        '',
+        'INSTRUCCIONES DE RESPUESTA:',
+        '- Responde siempre en español claro, directo y motivador.',
+        '- Da entre 3 y 5 ideas concretas, originales y realizables dentro de esta arquitectura (React + Canvas 2D + Express + Gemini + PWA).',
+        '- Para cada idea incluye: Título llamativo, qué hace exactamente en el juego, y por qué engancharía más a los jugadores.',
+        '- No inventes que faltan funciones que el juego YA tiene (ya tiene 195 países, cumbres con 2 IA, minas, ciudades, puertos, defensas, cuarteles, bombas nucleares, antibombas, rebeliones, árboles genealógicos, 1.000 logros, Modo Difícil y guardado offline).',
+        '- Evita bloques largos de código salvo que el creador los pida explícitamente; enfócate en diseño, impacto y jugabilidad.',
+      ].join('\n');
+
+      const userPrompt =
+        rawQuestion ||
+        `Dame 4 ideas muy buenas y concretas enfocadas en: ${allowedFocusAreas[focusKey]}.`;
+
+      const contents = [
+        ...sanitizedHistory.map((h) => ({
+          role: h.role,
+          parts: [{ text: h.text }],
+        })),
+        {
+          role: 'user',
+          parts: [{ text: userPrompt }],
+        },
+      ];
+
+      const ai = getGeminiClient();
+      const response = await raceModelsWithDeadline(
+        (signal) =>
+          ai.models.generateContent({
+            model: FALLBACK_MODEL,
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              abortSignal: signal,
+            },
+          }),
+        (signal) =>
+          ai.models.generateContent({
+            model: FAST_REPLY_MODEL,
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              abortSignal: signal,
+            },
+          }),
+        4500,
+        18000
+      );
+
+      const reply = (response.text ?? '').trim();
+      if (!reply) {
+        throw new Error('Gemini devolvió una respuesta vacía.');
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ reply });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   // AI #1: Diplomatic Leader Responder
   app.post('/api/diplomacy/reply', async (req, res) => {
     try {
