@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Globe, Minus, Plus, Users } from 'lucide-react';
+import { Globe, Minus, Mountain, Plus, Users } from 'lucide-react';
 import { MAP_H, MAP_W } from '../engine/mapRasterizer';
 import { type MapMode, type SimulationState } from '../engine/gameSimulation';
 import type { DeviceMode } from './DeviceModeScreen';
@@ -88,6 +88,7 @@ export function MinimapBar({
   const modes: Array<{ id: MapMode; label: string; key: string; icon: typeof Globe }> = [
     { id: 'political', label: 'Político', key: '1', icon: Globe },
     { id: 'diplomatic', label: 'Diplomático', key: '2', icon: Users },
+    { id: 'terrain', label: 'Terreno', key: '3', icon: Mountain },
   ];
 
   if (deviceMode === 'mobile') {

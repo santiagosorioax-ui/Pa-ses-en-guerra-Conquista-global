@@ -3,12 +3,17 @@ import {
   Anchor,
   ArrowLeft,
   Coins,
+  Eye,
+  Flame,
   GitFork,
+  Globe,
   Handshake,
   Lock,
   MessageSquare,
+  Radar,
   Radiation,
   Shield,
+  Ship,
   Swords,
   UserCheck,
   X,
@@ -16,19 +21,23 @@ import {
 import { getCountryGenealogyTree } from '../data/countryTrees';
 import {
   MIN_MEETING_RELATION,
-  PORT_COST,
   TREATY_ALLIANCE,
   TREATY_WAR,
   canReachToAttack,
   getAllies,
   getAllianceRelThreshold,
+  getCountryDominantTerrain,
   getCountryName,
   getEnemies,
+  getEspionageCost,
   getGiftMoneyPerRel,
   getNukeCost,
+  getPortCost,
   getRelation,
+  getTradeRouteSummary,
   hasCoast,
   hasTreaty,
+  type EspionageOpType,
   type SimulationState,
 } from '../engine/gameSimulation';
 import type { GameActionPayload, GameActionResult } from '../engine/gameActions';
@@ -43,6 +52,7 @@ interface CountryActionPopupProps {
   onExecuteAction: (action: GameActionPayload) => Promise<GameActionResult> | GameActionResult;
   onOpenCountryTree: (countryId: number) => void;
   onStartMeeting: (targetId: number) => void;
+  onStartMultilateralSummit?: (targetId: number) => void;
   onStartNukeTarget: () => void;
 }
 
@@ -70,6 +80,7 @@ export function CountryActionPopup({
   onExecuteAction,
   onOpenCountryTree,
   onStartMeeting,
+  onStartMultilateralSummit,
   onStartNukeTarget,
 }: CountryActionPopupProps) {
   const [feedback, setFeedback] = useState<{
@@ -109,7 +120,33 @@ export function CountryActionPopup({
 
   const canHoldMeeting = target.alive && player.alive && !humanOwner && rel >= MIN_MEETING_RELATION;
   const canBuildPort = hasCoast(sim, player.id);
+  const portCost = getPortCost(player);
   const isMobile = deviceMode === 'mobile';
+
+  const playerTerrain = getCountryDominantTerrain(sim, player.id);
+  const targetTerrain = getCountryDominantTerrain(sim, target.id);
+  const playerTrade = getTradeRouteSummary(sim, player.id);
+  const targetTrade = getTradeRouteSummary(sim, target.id);
+  const intelDaysLeft = Math.max(0, (sim.intelRevealedUntilDay?.[target.id] ?? 0) - sim.totalDays);
+  const espionageCooldownDays = Math.max(
+    0,
+    (sim.espionageCooldownUntilDay?.[target.id] ?? 0) - sim.totalDays
+  );
+  const antiNukeSabotageDaysLeft = Math.max(
+    0,
+    (target.antiNukeSabotagedUntilDay ?? 0) - sim.totalDays
+  );
+  const targetEmbargoDaysLeft = Math.max(0, (target.embargoUntilDay ?? 0) - sim.totalDays);
+  const targetOccupiedCount = sim.countries.filter(
+    (c) => !c.alive && c.annexedById === target.id
+  ).length;
+  const isBlockadingTarget = (sim.navalBlockades ?? []).some(
+    (b) => b.attackerId === player.id && b.targetId === target.id
+  );
+  const canNavalBlockade = atWar && player.ports.length > 0 && target.ports.length > 0;
+  const intelCost = getEspionageCost(sim, 'intel');
+  const rebelsCost = getEspionageCost(sim, 'fund_rebels');
+  const sabotageCost = getEspionageCost(sim, 'sabotage_antinuke');
 
   const diplomaticStatusText = atWar
     ? 'En guerra'
@@ -187,10 +224,18 @@ export function CountryActionPopup({
       accentTheirs: 'text-slate-200',
     },
     {
-      label: 'Puertos navales',
-      yours: `${player.ports.length}`,
-      theirs: `${target.ports.length}`,
-      accentTheirs: 'text-sky-300',
+      label: 'Puertos · Rutas marítimas',
+      yours: `${player.ports.length} · ${playerTrade.activeCount} (+${playerTrade.bonusPct}%)`,
+      theirs: `${target.ports.length} · ${targetTrade.activeCount}${
+        targetTrade.blockedCount > 0 ? ` (${targetTrade.blockedCount} bloq.)` : ''
+      }`,
+      accentTheirs: targetTrade.blockedCount > 0 ? 'text-red-400' : 'text-sky-300',
+    },
+    {
+      label: 'Terreno dominante',
+      yours: playerTerrain.label,
+      theirs: targetTerrain.label,
+      accentTheirs: 'text-emerald-200',
     },
     {
       label: 'Alianzas · Guerras activas',
@@ -199,6 +244,14 @@ export function CountryActionPopup({
       accentTheirs: 'text-slate-200',
     },
   ];
+
+  const handleEspionage = (op: EspionageOpType) => {
+    void runAction({ type: 'espionage_op', targetId: target.id, op });
+  };
+
+  const handleToggleBlockade = () => {
+    void runAction({ type: 'toggle_naval_blockade', targetId: target.id });
+  };
 
   return (
     <div
@@ -248,6 +301,14 @@ export function CountryActionPopup({
                 <>
                   <span aria-hidden="true">·</span>
                   <span>Antes {target.seed.name}</span>
+                </>
+              )}
+              {targetEmbargoDaysLeft > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-red-400 font-semibold font-mono-num">
+                    Embargo comercial ({targetEmbargoDaysLeft}d)
+                  </span>
                 </>
               )}
             </div>
@@ -328,26 +389,39 @@ export function CountryActionPopup({
                   )}
                 </div>
 
-                <div className="shrink-0 flex flex-col items-stretch lg:items-end gap-1.5">
-                  <button
-                    type="button"
-                    disabled={!canHoldMeeting}
-                    onClick={() => onStartMeeting(target.id)}
-                    className={`min-h-[48px] px-6 py-3 font-bold text-sm flex items-center justify-center gap-2.5 whitespace-nowrap transition-colors ${
-                      canHoldMeeting
-                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
-                        : 'bg-slate-800/80 border border-slate-700 text-slate-400 cursor-not-allowed'
-                    }`}
-                  >
-                    {canHoldMeeting ? (
-                      <MessageSquare className="w-4 h-4 shrink-0" />
-                    ) : (
-                      <Lock className="w-4 h-4 shrink-0" />
+                <div className="shrink-0 flex flex-col items-stretch lg:items-end gap-2">
+                  <div className="flex flex-col sm:flex-row lg:flex-col gap-2">
+                    <button
+                      type="button"
+                      disabled={!canHoldMeeting}
+                      onClick={() => onStartMeeting(target.id)}
+                      className={`min-h-[46px] px-5 py-2.5 font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
+                        canHoldMeeting
+                          ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                          : 'bg-slate-800/80 border border-slate-700 text-slate-400 cursor-not-allowed'
+                      }`}
+                    >
+                      {canHoldMeeting ? (
+                        <MessageSquare className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Lock className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>Hacer Reunión</span>
+                    </button>
+
+                    {!sim.isMultiplayer && !humanOwner && onStartMultilateralSummit && (
+                      <button
+                        type="button"
+                        onClick={() => onStartMultilateralSummit(target.id)}
+                        className="min-h-[42px] px-4 py-2 bg-[#13223A] hover:bg-sky-900/60 border border-sky-500/60 text-sky-200 font-semibold text-xs flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+                      >
+                        <Globe className="w-4 h-4 text-sky-400 shrink-0" />
+                        <span>Cumbre Multilateral (3–4 países)</span>
+                      </button>
                     )}
-                    <span>Hacer Reunión</span>
-                  </button>
+                  </div>
                   <span className="text-[11px] font-mono-num text-slate-400 text-center lg:text-right">
-                    Requisito: relación ≥ {MIN_MEETING_RELATION}/100
+                    Reunión 1 a 1: relación ≥ {MIN_MEETING_RELATION}/100 · Cumbre y Espionaje siempre activos
                   </span>
                 </div>
               </section>
@@ -469,6 +543,106 @@ export function CountryActionPopup({
                       </div>
                     )}
                   </div>
+
+                  {/* Espionaje y Sabotaje Pre-Invasión (siempre disponible incluso con relación < 20) */}
+                  <div className="bg-[#0E1829] border border-slate-800 p-4 sm:p-5 space-y-3.5">
+                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                      <div>
+                        <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                          <Eye className="w-4 h-4 text-violet-400 shrink-0" />
+                          <span>Espionaje y Sabotaje Pre-Invasión</span>
+                        </h4>
+                        <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                          Operaciones encubiertas disponibles incluso con relación hostil (&lt;20/100) o antes de declarar la guerra.
+                        </p>
+                      </div>
+                      {espionageCooldownDays > 0 && (
+                        <span className="text-xs font-mono-num text-amber-300 shrink-0">
+                          Red en espera: {espionageCooldownDays}d
+                        </span>
+                      )}
+                    </div>
+
+                    {(intelDaysLeft > 0 || antiNukeSabotageDaysLeft > 0) && (
+                      <div className="text-xs font-mono-num flex flex-wrap gap-x-4 gap-y-1 text-slate-300 border-y border-slate-800/80 py-2">
+                        {intelDaysLeft > 0 && (
+                          <span className="text-violet-300">
+                            Inteligencia activa: +10% ventaja táctica ({intelDaysLeft}d)
+                          </span>
+                        )}
+                        {antiNukeSabotageDaysLeft > 0 && (
+                          <span className="text-red-400 font-semibold">
+                            Antibombas saboteados: {antiNukeSabotageDaysLeft}d restantes
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={busy || espionageCooldownDays > 0 || player.money < intelCost}
+                        onClick={() => handleEspionage('intel')}
+                        className="p-3 bg-[#09111E] hover:bg-violet-950/40 disabled:opacity-45 border border-slate-700 hover:border-violet-500/70 text-left space-y-1 cursor-pointer transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-1 text-xs font-bold text-violet-300">
+                          <span className="flex items-center gap-1.5">
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            <span>Robar Intel</span>
+                          </span>
+                          <span className="font-mono-num">${intelCost.toLocaleString('es-ES')}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          Infiltra reservas exactas y otorga +10% ventaja táctica por 180 días.
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={busy || espionageCooldownDays > 0 || player.money < rebelsCost}
+                        onClick={() => handleEspionage('fund_rebels')}
+                        className="p-3 bg-[#09111E] hover:bg-orange-950/40 disabled:opacity-45 border border-slate-700 hover:border-orange-500/70 text-left space-y-1 cursor-pointer transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-1 text-xs font-bold text-orange-300">
+                          <span className="flex items-center gap-1.5">
+                            <Flame className="w-3.5 h-3.5 shrink-0" />
+                            <span>Células Rebeldes</span>
+                          </span>
+                          <span className="font-mono-num">${rebelsCost.toLocaleString('es-ES')}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          {targetOccupiedCount > 0
+                            ? `+45% rebeldía en ${targetOccupiedCount} territorio(s) ocupado(s) por ${targetName}.`
+                            : `Provoca deserciones internas (-10% ejército enemigo).`}
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          espionageCooldownDays > 0 ||
+                          player.money < sabotageCost ||
+                          target.antiNukes.length === 0
+                        }
+                        onClick={() => handleEspionage('sabotage_antinuke')}
+                        className="p-3 bg-[#09111E] hover:bg-red-950/40 disabled:opacity-45 border border-slate-700 hover:border-red-500/70 text-left space-y-1 cursor-pointer transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-1 text-xs font-bold text-red-300">
+                          <span className="flex items-center gap-1.5">
+                            <Radar className="w-3.5 h-3.5 shrink-0" />
+                            <span>Sabotear Radar</span>
+                          </span>
+                          <span className="font-mono-num">${sabotageCost.toLocaleString('es-ES')}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          {target.antiNukes.length > 0
+                            ? `Desactiva sus ${target.antiNukes.length} Antibombas por 90 días antes de atacar.`
+                            : 'El país no tiene radares Antibombas activos.'}
+                        </p>
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Right Column: Direct Military, Treaty & History Actions */}
@@ -488,7 +662,7 @@ export function CountryActionPopup({
                           >
                             <Anchor className="w-4 h-4 shrink-0" />
                             <span className="truncate">
-                              Construir Puerto hacia {targetName} (${PORT_COST})
+                              Construir Puerto hacia {targetName} (${portCost.toLocaleString('es-ES')})
                             </span>
                           </button>
                         )}
@@ -541,6 +715,31 @@ export function CountryActionPopup({
                         </button>
                       )}
                     </div>
+
+                    {canNavalBlockade && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleToggleBlockade}
+                        className={`w-full min-h-[44px] px-4 py-2.5 border font-bold text-xs sm:text-sm flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-45 ${
+                          isBlockadingTarget
+                            ? 'bg-red-950/75 hover:bg-red-900/70 border-red-500 text-red-200'
+                            : 'bg-sky-950/60 hover:bg-sky-900/60 border-sky-500/70 text-sky-200'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <Ship className="w-4 h-4 shrink-0" />
+                          <span className="truncate">
+                            {isBlockadingTarget
+                              ? 'Bloqueo Naval Activo (Levantar)'
+                              : 'Imponer Bloqueo Naval'}
+                          </span>
+                        </span>
+                        <span className="font-mono-num text-[11px] shrink-0">
+                          {isBlockadingTarget ? 'Corta rutas' : 'Asfixia economía'}
+                        </span>
+                      </button>
+                    )}
 
                     {!allied && (
                       <button

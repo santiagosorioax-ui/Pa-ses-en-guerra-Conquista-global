@@ -5,7 +5,6 @@ import {
   Crown,
   Globe,
   Loader2,
-  Lock,
   LogIn,
   LogOut,
   Play,
@@ -63,8 +62,7 @@ export function OnlineLobbyScreen({
   onHostStartMatch,
   onBack,
 }: OnlineLobbyScreenProps) {
-  const { user, canAccessOnline, authReady, authBusy, authError, signInWithGoogle, signOutUser } =
-    useFirebase();
+  const { user, authReady, authBusy, authError, signInWithGoogle, signOutUser } = useFirebase();
 
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [showJoinBox, setShowJoinBox] = useState(false);
@@ -462,9 +460,14 @@ export function OnlineLobbyScreen({
             <span>{roomCode ? 'Salir' : 'Volver'}</span>
           </button>
           <div className="min-w-0">
-            <h1 className="font-pixel text-xs sm:text-base text-emerald-400 truncate">
-              MODO ONLINE
-            </h1>
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="font-pixel text-xs sm:text-base text-emerald-400 truncate">
+                MODO ONLINE
+              </h1>
+              <span className="text-[9px] sm:text-[10px] font-mono-num font-bold px-1.5 py-0.5 bg-amber-500/15 border border-amber-400/70 text-amber-300 uppercase tracking-wider shrink-0">
+                BETA
+              </span>
+            </div>
             {!isMobile && (
               <p className="text-[11px] text-slate-400 truncate hidden sm:block">
                 Multijugador en tiempo real con los 195 países y rebeliones
@@ -505,7 +508,7 @@ export function OnlineLobbyScreen({
       </header>
 
       {/* Mobile Waiting Room Navigation Tabs */}
-      {user && canAccessOnline && roomCode && isMobile && (
+      {user && roomCode && isMobile && (
         <div className="grid grid-cols-2 border-b border-slate-800 bg-[#0E1726] shrink-0">
           <button
             onClick={() => {
@@ -591,48 +594,6 @@ export function OnlineLobbyScreen({
                 )}
                 <span>Iniciar sesión con Google</span>
               </button>
-            </div>
-          </div>
-        ) : !canAccessOnline ? (
-          /* Restricted Testing Gate for non-allowlisted accounts */
-          <div className="flex-1 flex items-center justify-center p-3">
-            <div className="w-full max-w-md bg-[#111B2B] border border-amber-500/60 p-5 sm:p-6 space-y-5 text-center shadow-2xl">
-              <div className="w-14 h-14 mx-auto bg-amber-500/15 border border-amber-500/50 flex items-center justify-center text-amber-400">
-                <Lock className="w-7 h-7" />
-              </div>
-              <div className="space-y-2">
-                <h2 className="text-lg sm:text-xl font-extrabold text-white">
-                  El modo online está en desarrollo
-                </h2>
-                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Actualmente el multijugador está en fase de pruebas privadas y solo está habilitado para cuentas autorizadas.
-                </p>
-                {user.email && (
-                  <p className="text-[11px] font-mono-num text-slate-400">
-                    Sesión actual: {user.email}
-                  </p>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={onBack}
-                  className="min-h-[42px] py-2.5 px-3 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs cursor-pointer"
-                >
-                  Volver
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await signOutUser();
-                    await signInWithGoogle();
-                  }}
-                  disabled={authBusy}
-                  className="min-h-[42px] py-2.5 px-3 bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white font-semibold text-xs cursor-pointer"
-                >
-                  Cambiar cuenta
-                </button>
-              </div>
             </div>
           </div>
         ) : !roomCode ? (
@@ -783,7 +744,7 @@ export function OnlineLobbyScreen({
       </main>
 
       {/* Pinned Always-Visible Action Footer inside Lobby */}
-      {user && canAccessOnline && roomCode && (
+      {user && roomCode && (
         <footer
           className={`shrink-0 border-t border-slate-800 bg-[#111B2B] ${
             isMobile ? 'px-3 py-2.5' : 'px-4 sm:px-6 py-3'

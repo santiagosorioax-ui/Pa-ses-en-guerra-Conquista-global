@@ -11,6 +11,9 @@ import type {
   DiplomaticMeetingOutcome,
   DiplomaticMessage,
   DiplomaticReplySentiment,
+  MultilateralMessage,
+  MultilateralResolutionOutcome,
+  MultilateralSummitContext,
 } from './src/types/diplomacy';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -571,7 +574,7 @@ async function startServer() {
     gameModes: [
       { id: 'normal', name: 'Modo Normal', description: 'Campaña clásica con relaciones geopolíticas reales y economía equilibrada.' },
       { id: 'hard', name: 'Modo Difícil', description: 'Desbloqueable al capturar 50 países en una sola partida; ejércitos masivos e IA implacable.' },
-      { id: 'online', name: 'Modo Online', description: 'Salas privadas de 4 dígitos para multijugador en vivo (lanzamiento 28/11/2026).' },
+      { id: 'online', name: 'Modo Online', description: 'Salas privadas de 4 dígitos para multijugador en vivo con los 195 países.' },
     ],
     coreSystems: [
       'Mapa mundial 2D pixel-art interactivo (modos Político, Diplomático y Militar)',
@@ -1136,6 +1139,356 @@ async function startServer() {
         resetPlayerNukeCooldown: Boolean(parsed.resetPlayerNukeCooldown),
         suppressPlayerRebellions: Boolean(parsed.suppressPlayerRebellions),
         inciteRebellionInCountryName: cleanStr(parsed.inciteRebellionInCountryName),
+        reasons: Array.isArray(parsed.reasons)
+          ? parsed.reasons
+              .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+              .slice(0, 5)
+          : [],
+      };
+
+      res.json({ outcome });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 1st AI (Multilateral Summit): 2-3 foreign leaders respond to the player AND to each other in <10s
+  app.post('/api/diplomacy/multilateral-reply', async (req, res) => {
+    try {
+      const body = req.body as {
+        context?: MultilateralSummitContext;
+        messages?: MultilateralMessage[];
+      };
+      const context = body?.context;
+      const messages = Array.isArray(body?.messages) ? body.messages : [];
+      if (
+        !context?.player?.name ||
+        !Array.isArray(context.participants) ||
+        context.participants.length < 2 ||
+        context.participants.length > 4
+      ) {
+        res.status(400).json({ error: 'Contexto de cumbre multilateral inválido.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const participants = context.participants.slice(0, 3);
+      const validIds = new Set(participants.map((p) => p.countryId));
+      const participantSummary = participants
+        .map(
+          (p) =>
+            `- [ID:${p.countryId}] ${p.name} (Relación con ${context.player.name}: ${p.relationWithPlayer}/100, Ejército: ${Math.round(p.army)}, ${p.atWarWithPlayer ? 'EN GUERRA' : p.alliedWithPlayer ? 'ALIADO' : 'PAZ'})`
+        )
+        .join('\n');
+
+      const recentLines = messages
+        .slice(-12)
+        .map((m) => {
+          const who = m.role === 'player' ? `${context.player.name} (Jugador)` : String(m.speakerName || 'Líder').slice(0, 50);
+          return `${who}: ${String(m.text ?? '').trim().slice(0, 500)}`;
+        })
+        .join('\n');
+
+      const sysInstruction = [
+        `Simulas una Cumbre Multilateral de líderes en el juego "Países en Guerra".`,
+        `Crisis / Agenda: ${String(context.crisisTitle || 'Cumbre Internacional').slice(0, 140)}`,
+        `Detalle: ${String(context.crisisDescription || '').slice(0, 320)}`,
+        `Jugador: ${context.player.name} (Ejército ${Math.round(context.player.army)}, $${Math.round(context.player.money)}).`,
+        `Líderes presentes:\n${participantSummary}`,
+        'Reglas:',
+        '- Genera 2 o 3 intervenciones cortas (1-2 frases cada una) en español, directas y realistas.',
+        '- Los líderes pueden responder al jugador Y discutir, apoyarse o contradecirse ENTRE SÍ.',
+        '- Pueden proponer o debatir: embargos comerciales globales, tratados de no proliferación nuclear, coaliciones militares conjuntas, paz regional o ayuda financiera.',
+        '- Usa exactamente el speakerCountryId numérico de los líderes presentes.',
+      ].join('\n');
+
+      const promptText =
+        recentLines.length > 0
+          ? `Transcripción reciente:\n${recentLines}\n\nGenera las respuestas de los líderes presentes.`
+          : `La cumbre acaba de abrirse. Genera las primeras declaraciones de postura de los líderes presentes dirigiéndose a ${context.player.name} y entre ellos.`;
+
+      const replySchema = {
+        type: Type.OBJECT,
+        properties: {
+          replies: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                speakerCountryId: { type: Type.INTEGER },
+                speakerName: { type: Type.STRING },
+                sentiment: { type: Type.STRING, description: 'positive, negative o neutral' },
+                text: { type: Type.STRING },
+              },
+              required: ['speakerCountryId', 'speakerName', 'sentiment', 'text'],
+            },
+          },
+        },
+        required: ['replies'],
+      };
+
+      const response = await raceModelsWithDeadline(
+        (signal) =>
+          ai.models.generateContent({
+            model: FAST_REPLY_MODEL,
+            contents: promptText,
+            config: {
+              systemInstruction: sysInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              responseMimeType: 'application/json',
+              responseSchema: replySchema,
+              maxOutputTokens: 420,
+              abortSignal: signal,
+            },
+          }),
+        (signal) =>
+          ai.models.generateContent({
+            model: FALLBACK_MODEL,
+            contents: promptText,
+            config: {
+              systemInstruction: sysInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              responseMimeType: 'application/json',
+              responseSchema: replySchema,
+              maxOutputTokens: 420,
+              abortSignal: signal,
+            },
+          }),
+        REPLY_HEDGE_DELAY_MS,
+        REPLY_HARD_TIMEOUT_MS
+      );
+
+      const raw = (response.text ?? '').trim();
+      const parsed = JSON.parse(raw) as {
+        replies?: Array<{
+          speakerCountryId?: number;
+          speakerName?: string;
+          sentiment?: string;
+          text?: string;
+        }>;
+      };
+
+      const allowedSentiments = new Set<DiplomaticReplySentiment>(['positive', 'negative', 'neutral']);
+      const cleanReplies = (Array.isArray(parsed.replies) ? parsed.replies : [])
+        .slice(0, 3)
+        .map((r, idx) => {
+          const fallbackParticipant = participants[idx % participants.length];
+          const matched =
+            typeof r.speakerCountryId === 'number' && validIds.has(r.speakerCountryId)
+              ? participants.find((p) => p.countryId === r.speakerCountryId) ?? fallbackParticipant
+              : fallbackParticipant;
+          const sent: DiplomaticReplySentiment =
+            typeof r.sentiment === 'string' && allowedSentiments.has(r.sentiment as DiplomaticReplySentiment)
+              ? (r.sentiment as DiplomaticReplySentiment)
+              : 'neutral';
+          return {
+            speakerCountryId: matched.countryId,
+            speakerName: matched.name,
+            speakerIso2: matched.iso2,
+            sentiment: sent,
+            text:
+              typeof r.text === 'string' && r.text.trim()
+                ? r.text.trim().slice(0, 420)
+                : `Desde ${matched.name} observamos esta cumbre con máxima atención.`,
+          };
+        });
+
+      res.json({
+        replies:
+          cleanReplies.length > 0
+            ? cleanReplies
+            : [
+                {
+                  speakerCountryId: participants[0].countryId,
+                  speakerName: participants[0].name,
+                  speakerIso2: participants[0].iso2,
+                  sentiment: 'neutral' as DiplomaticReplySentiment,
+                  text: `Escuchamos la propuesta de ${context.player.name}. Debemos alcanzar una resolución conjunta.`,
+                },
+              ],
+      });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 2nd AI (Multilateral Diplomatic Arbiter): converts the summit debate into binding global resolutions
+  app.post('/api/diplomacy/multilateral-evaluate', async (req, res) => {
+    try {
+      const body = req.body as {
+        context?: MultilateralSummitContext;
+        messages?: MultilateralMessage[];
+      };
+      const context = body?.context;
+      const messages = Array.isArray(body?.messages) ? body.messages : [];
+      if (!context?.player?.name || !Array.isArray(context.participants) || context.participants.length < 2) {
+        res.status(400).json({ error: 'Faltan datos de la cumbre multilateral.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const participants = context.participants.slice(0, 3);
+      const transcript = messages
+        .slice(-24)
+        .map((m) => `${String(m.speakerName || 'Líder').slice(0, 50)}: ${String(m.text ?? '').trim().slice(0, 500)}`)
+        .join('\n');
+
+      const arbiterPrompt = [
+        'Eres la 2ª IA: Árbitro de Resoluciones de Cumbres Multilaterales de "Países en Guerra".',
+        `Agenda: ${String(context.crisisTitle || '').slice(0, 140)}`,
+        `Jugador: ${context.player.name}. Líderes presentes: ${participants.map((p) => p.name).join(', ')}.`,
+        `Países activos disponibles: ${context.aliveCountryNames.slice(0, 195).join(', ')}.`,
+        'Dictamina resoluciones reales según lo acordado en el debate:',
+        '- embargoTargetCountryName + embargoMonths (0..18): si acordaron embargo comercial global contra un país agresor.',
+        '- nuclearNonProliferationMonths (0..24): si acordaron congelar/prohibir armas nucleares por X meses.',
+        '- coalitionTargetCountryName + coalitionMemberNames: si acordaron coalición militar armada contra un país.',
+        '- relationDeltas: cambio de relación (-35..+35) con cada líder presente según el resultado.',
+        '- aidToPlayerMoney (0..25000) / aidToPlayerSoldiers (0..3000): solo si acordaron enviar fondos o tropas de apoyo al jugador.',
+        '- globalPeaceBetween: pares de países que acordaron firmar paz en la cumbre.',
+      ].join('\n');
+
+      const evalSchema = {
+        type: Type.OBJECT,
+        properties: {
+          headline: { type: Type.STRING },
+          summary: { type: Type.STRING },
+          tone: { type: Type.STRING },
+          embargoTargetCountryName: { type: Type.STRING },
+          embargoMonths: { type: Type.INTEGER },
+          nuclearNonProliferationMonths: { type: Type.INTEGER },
+          coalitionTargetCountryName: { type: Type.STRING },
+          coalitionMemberNames: { type: Type.ARRAY, items: { type: Type.STRING } },
+          relationDeltas: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                countryName: { type: Type.STRING },
+                delta: { type: Type.INTEGER },
+              },
+              required: ['countryName', 'delta'],
+            },
+          },
+          aidToPlayerMoney: { type: Type.INTEGER },
+          aidToPlayerSoldiers: { type: Type.INTEGER },
+          globalPeaceBetween: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                a: { type: Type.STRING },
+                b: { type: Type.STRING },
+              },
+              required: ['a', 'b'],
+            },
+          },
+          reasons: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: [
+          'headline',
+          'summary',
+          'tone',
+          'embargoTargetCountryName',
+          'embargoMonths',
+          'nuclearNonProliferationMonths',
+          'coalitionTargetCountryName',
+          'coalitionMemberNames',
+          'relationDeltas',
+          'aidToPlayerMoney',
+          'aidToPlayerSoldiers',
+          'globalPeaceBetween',
+          'reasons',
+        ],
+      };
+
+      const response = await raceModelsWithDeadline(
+        (signal) =>
+          ai.models.generateContent({
+            model: EVALUATOR_MODEL,
+            contents: `Transcripción de la Cumbre Multilateral:\n${transcript || '(Sin mensajes)'}\n\nEmite la resolución vinculante en JSON.`,
+            config: {
+              systemInstruction: arbiterPrompt,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              responseMimeType: 'application/json',
+              responseSchema: evalSchema,
+              abortSignal: signal,
+            },
+          }),
+        (signal) =>
+          ai.models.generateContent({
+            model: FALLBACK_MODEL,
+            contents: `Transcripción de la Cumbre Multilateral:\n${transcript || '(Sin mensajes)'}\n\nEmite la resolución vinculante en JSON.`,
+            config: {
+              systemInstruction: arbiterPrompt,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: evalSchema,
+              abortSignal: signal,
+            },
+          }),
+        EVAL_HEDGE_DELAY_MS,
+        EVAL_HARD_TIMEOUT_MS
+      );
+
+      const parsed = JSON.parse((response.text ?? '').trim()) as Partial<MultilateralResolutionOutcome>;
+      const allowedTones = new Set(['hostile', 'tense', 'neutral', 'friendly', 'historic']);
+      const clamp = (v: unknown, min: number, max: number) => {
+        const n = typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : 0;
+        return Math.max(min, Math.min(max, n));
+      };
+
+      const outcome: MultilateralResolutionOutcome = {
+        headline:
+          typeof parsed.headline === 'string' && parsed.headline.trim()
+            ? parsed.headline.trim().slice(0, 120)
+            : 'Resolución Conjunta de Cumbre Internacional',
+        summary:
+          typeof parsed.summary === 'string' && parsed.summary.trim()
+            ? parsed.summary.trim().slice(0, 500)
+            : 'Las potencias participantes concluyeron la cumbre multilateral.',
+        tone:
+          typeof parsed.tone === 'string' && allowedTones.has(parsed.tone)
+            ? (parsed.tone as MultilateralResolutionOutcome['tone'])
+            : 'neutral',
+        embargoTargetCountryName:
+          typeof parsed.embargoTargetCountryName === 'string'
+            ? parsed.embargoTargetCountryName.trim().slice(0, 80)
+            : '',
+        embargoMonths: clamp(parsed.embargoMonths, 0, 18),
+        nuclearNonProliferationMonths: clamp(parsed.nuclearNonProliferationMonths, 0, 24),
+        coalitionTargetCountryName:
+          typeof parsed.coalitionTargetCountryName === 'string'
+            ? parsed.coalitionTargetCountryName.trim().slice(0, 80)
+            : '',
+        coalitionMemberNames: Array.isArray(parsed.coalitionMemberNames)
+          ? parsed.coalitionMemberNames
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .slice(0, 6)
+          : [],
+        relationDeltas: Array.isArray(parsed.relationDeltas)
+          ? parsed.relationDeltas
+              .filter(
+                (rd): rd is { countryName: string; delta: number } =>
+                  Boolean(rd && typeof rd.countryName === 'string')
+              )
+              .slice(0, 6)
+              .map((rd) => ({
+                countryName: rd.countryName.trim().slice(0, 80),
+                delta: clamp(rd.delta, -35, 35),
+              }))
+          : [],
+        aidToPlayerMoney: clamp(parsed.aidToPlayerMoney, 0, 25000),
+        aidToPlayerSoldiers: clamp(parsed.aidToPlayerSoldiers, 0, 3000),
+        globalPeaceBetween: Array.isArray(parsed.globalPeaceBetween)
+          ? parsed.globalPeaceBetween
+              .filter(
+                (p): p is { a: string; b: string } =>
+                  Boolean(p && typeof p.a === 'string' && typeof p.b === 'string')
+              )
+              .slice(0, 4)
+          : [],
         reasons: Array.isArray(parsed.reasons)
           ? parsed.reasons
               .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)

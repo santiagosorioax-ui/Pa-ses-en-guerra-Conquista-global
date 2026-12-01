@@ -247,7 +247,7 @@ export function AdminModal({
       '- Economía: dinero, ingreso por segundo, Minas de Oro, Ciudades y Puertos Navales.',
       '- Militar: soldados, Defensas, Cuarteles Militares, Bombas Nucleares con recarga y Sistemas Antibombas.',
       '- Diplomacia avanzada: expediente a pantalla completa y botón "Hacer reunión" con doble IA (1ª IA responde como el líder según relación; 2ª IA aplica efectos reales: dinero, tropas, territorio/anexión, infraestructura, treguas, guerras/paz con terceros, ataques nucleares y rebeliones).',
-      '- Progresión: Árboles genealógicos, imperios históricos, eventos dinámicos, 1.000 logros, rebeliones, Modo Normal, Modo Difícil (desbloqueable al capturar 50 países), guardado local sin conexión + nube con Firebase y Modo Online en desarrollo.',
+      '- Progresión: Árboles genealógicos, imperios históricos, eventos dinámicos, 1.000 logros, rebeliones, Modo Normal, Modo Difícil (desbloqueable al capturar 50 países), guardado local sin conexión + nube con Firebase y Modo Online en vivo (salas privadas de 4 dígitos).',
       '',
       'Con base en todo esto, dime ideas creativas y realizables para llevar mi juego al siguiente nivel.',
     ]

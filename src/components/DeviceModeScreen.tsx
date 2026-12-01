@@ -231,7 +231,7 @@ export function DeviceModeScreen({
   hardModeProgress,
   onOpenAdmin,
 }: DeviceModeScreenProps) {
-  const { user, isAdmin, canAccessOnline, authBusy, signInWithGoogle, signOutUser } = useFirebase();
+  const { user, isAdmin, authBusy, signInWithGoogle, signOutUser } = useFirebase();
   const [resumingLast, setResumingLast] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [choosingDifficulty, setChoosingDifficulty] = useState(false);
@@ -616,47 +616,38 @@ export function DeviceModeScreen({
                 </div>
               </button>
 
-              {/* Botón Online con cadenas y fecha de lanzamiento 28/11/2026 (acceso de pruebas preservado para cuentas autorizadas) */}
+              {/* Botón Online — Multijugador en vivo disponible */}
               <button
                 type="button"
                 onClick={() => {
                   soundEngine.playClick();
                   onPressOnline();
                 }}
-                className={
-                  canAccessOnline
-                    ? 'relative overflow-hidden group text-left bg-[#0E1726] hover:bg-[#142238] border border-emerald-500/70 hover:border-emerald-400 p-5 sm:p-6 transition-colors cursor-pointer flex flex-col justify-between gap-4 min-h-[200px]'
-                    : 'relative overflow-hidden text-left bg-[#0E1726] hover:bg-[#121D30] border border-slate-700 p-5 sm:p-6 transition-colors cursor-pointer flex flex-col justify-between gap-4 min-h-[200px]'
-                }
+                className="group text-left bg-[#111B2B] hover:bg-[#14253B] border border-emerald-500/75 hover:border-emerald-400 p-5 sm:p-6 transition-colors cursor-pointer flex flex-col justify-between gap-4 min-h-[200px]"
               >
-                <div className="space-y-3 opacity-60">
-                  <div className="w-12 h-12 flex items-center justify-center text-emerald-400 bg-emerald-500/10 border border-emerald-600/40">
+                <div className="space-y-3">
+                  <div className="w-12 h-12 flex items-center justify-center text-emerald-400 bg-emerald-500/15 border border-emerald-500/50">
                     <Globe className="w-6 h-6" />
                   </div>
                   <div>
-                    <div className="text-xl font-extrabold text-slate-200 transition-colors">
-                      Online
+                    <div className="flex items-center gap-2">
+                      <span className="text-xl font-extrabold text-white group-hover:text-emerald-300 transition-colors">
+                        Online
+                      </span>
+                      <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 bg-amber-500/15 border border-amber-400/70 text-amber-300 uppercase tracking-wider">
+                        BETA
+                      </span>
                     </div>
-                    <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-400">
+                    <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-300">
                       Multijugador en vivo con amigos en salas privadas de 4 dígitos, guerras, alianzas y rebeliones.
                     </p>
                   </div>
                 </div>
 
-                <div className="relative z-10 pt-2.5 border-t border-slate-800 flex items-center justify-between text-xs font-semibold">
-                  {canAccessOnline ? (
-                    <>
-                      <span className="text-emerald-400">Acceso de pruebas</span>
-                      <span className="text-emerald-300 font-bold">Entrar →</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="text-amber-300/90 font-mono-num">Lanzamiento 28/11/2026</span>
-                      <span className="text-slate-400">Próximamente</span>
-                    </>
-                  )}
+                <div className="pt-2.5 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-emerald-400">
+                  <span>Salas privadas · 4 dígitos</span>
+                  <span>Entrar →</span>
                 </div>
-                <ChainLinkOverlay label="28/11/2026" />
               </button>
             </div>
 

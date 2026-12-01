@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crown, Handshake, Map as MapIcon, ScrollText, Skull, Swords, TrendingUp, Trophy, X } from 'lucide-react';
+import {
+  Crown,
+  Flame,
+  Globe,
+  Handshake,
+  Map as MapIcon,
+  ScrollText,
+  Skull,
+  Swords,
+  TrendingUp,
+  Trophy,
+  X,
+} from 'lucide-react';
 import { AchievementsModal } from './components/AchievementsModal';
 import { AdminModal } from './components/AdminModal';
 import { CommandDrawer, type DrawerTab } from './components/CommandDrawer';
@@ -15,10 +27,12 @@ import { DiplomaticMeetingModal } from './components/DiplomaticMeetingModal';
 import { EventModal } from './components/EventModal';
 import { GenealogyTreeModal } from './components/GenealogyTreeModal';
 import { MinimapBar } from './components/MinimapBar';
+import { MultilateralSummitModal } from './components/MultilateralSummitModal';
 import { OnlineLobbyScreen } from './components/OnlineLobbyScreen';
 import { OfflineIndicator, PWAInstallBanner } from './components/PWAInstallPrompt';
 import { PixelFlag } from './components/PixelFlag';
 import { RebellionPanel } from './components/RebellionPanel';
+import { TimelapseModal } from './components/TimelapseModal';
 import { TopCommandBar } from './components/TopCommandBar';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { WorldMapCanvas, type CameraView } from './components/WorldMapCanvas';
@@ -43,12 +57,15 @@ import {
   ANTI_NUKE_RADIUS,
   BARRACKS_ARMY_CAP_BONUS,
   BARRACKS_RADIUS,
+  EMERGENCY_STAND_DURATION_SECONDS,
   NUKE_RADIUS,
+  buildMultilateralSummitParticipants,
   createSimulation,
   getAntiNukeCost,
   getBarracksCost,
   getCountryName,
   getCountryRebellionStrength,
+  getEmergencyStandStatus,
   getEmpirePreviewBounds,
   getEmpireTargetProgress,
   getEnemies,
@@ -59,6 +76,10 @@ import {
   type MapMode,
   type SimulationState,
 } from './engine/gameSimulation';
+import type {
+  MultilateralCrisisType,
+  MultilateralParticipantSnapshot,
+} from './types/diplomacy';
 import type { EmpireHighlightConfig } from './engine/pixelRenderer';
 import {
   formatFirestoreUserError,
@@ -105,13 +126,11 @@ import {
 type GameScreen = 'DEVICE_SELECT' | 'COUNTRY_SELECT' | 'ONLINE_LOBBY' | 'PLAYING';
 
 export default function App() {
-  const { user, isAdmin, canAccessOnline, authBusy, campaigns, signInWithGoogle } = useFirebase();
+  const { user, isAdmin, campaigns } = useFirebase();
 
   const [screen, setScreen] = useState<GameScreen>('DEVICE_SELECT');
   const [selectedDifficulty, setSelectedDifficulty] = useState<GameDifficulty>('normal');
   const deviceMode: DeviceMode = 'mobile';
-  const [onlineDevNotice, setOnlineDevNotice] = useState(false);
-  const onlineNoticeTimerRef = useRef<number | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [adminModalTab, setAdminModalTab] = useState<'players' | 'powers'>('players');
@@ -164,6 +183,14 @@ export default function App() {
   const [treeCountryId, setTreeCountryId] = useState<number | null>(null);
   const [treeInitialNodeId, setTreeInitialNodeId] = useState<FocusNode['id'] | undefined>(undefined);
   const [meetingTargetId, setMeetingTargetId] = useState<number | null>(null);
+  const [multilateralSummit, setMultilateralSummit] = useState<{
+    crisisType: MultilateralCrisisType;
+    crisisTitle: string;
+    crisisDescription: string;
+    instigatorCountryName?: string;
+    participants: MultilateralParticipantSnapshot[];
+  } | null>(null);
+  const [timelapseOpen, setTimelapseOpen] = useState(false);
   const [empireHighlight, setEmpireHighlight] = useState<EmpireHighlightConfig | null>(null);
   const [empireRemainingMs, setEmpireRemainingMs] = useState<number>(0);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
@@ -229,40 +256,15 @@ export default function App() {
       if (hardModeToastTimerRef.current !== null) {
         window.clearTimeout(hardModeToastTimerRef.current);
       }
-      if (onlineNoticeTimerRef.current !== null) {
-        window.clearTimeout(onlineNoticeTimerRef.current);
-      }
       if (broadcastThrottleRef.current !== null) {
         window.clearTimeout(broadcastThrottleRef.current);
       }
     };
   }, []);
 
-  const triggerOnlineDevNotice = useCallback(() => {
-    setOnlineDevNotice(true);
-    if (onlineNoticeTimerRef.current !== null) {
-      window.clearTimeout(onlineNoticeTimerRef.current);
-    }
-    onlineNoticeTimerRef.current = window.setTimeout(() => {
-      onlineNoticeTimerRef.current = null;
-      setOnlineDevNotice(false);
-    }, 5200);
-  }, []);
-
   const handlePressOnline = useCallback(() => {
-    if (canAccessOnline) {
-      setOnlineDevNotice(false);
-      setScreen('ONLINE_LOBBY');
-    } else {
-      triggerOnlineDevNotice();
-    }
-  }, [canAccessOnline, triggerOnlineDevNotice]);
-
-  useEffect(() => {
-    if (canAccessOnline && onlineDevNotice) {
-      setOnlineDevNotice(false);
-    }
-  }, [canAccessOnline, onlineDevNotice]);
+    setScreen('ONLINE_LOBBY');
+  }, []);
 
   const triggerAchievementToast = useCallback((newlyUnlocked: AchievementDef[]) => {
     if (newlyUnlocked.length === 0) return;
@@ -1386,12 +1388,59 @@ export default function App() {
     [isRemoteGuest, user?.uid, saveLocalNow, performCloudSave, scheduleHostBroadcast]
   );
 
+  const openMultilateralSummit = useCallback((focusTargetId?: number) => {
+    const sim = simRef.current;
+    if (!sim || sim.isMultiplayer) return;
+    const player = sim.countries[sim.playerId];
+    if (!player?.alive) return;
+    const participants = buildMultilateralSummitParticipants(sim, focusTargetId);
+    if (participants.length < 2) return;
+    const focusName =
+      focusTargetId !== undefined && sim.countries[focusTargetId]
+        ? getCountryName(sim.countries[focusTargetId])
+        : null;
+    soundEngine.playClick();
+    setMultilateralSummit({
+      crisisType: 'diplomatic_summit',
+      crisisTitle: focusName
+        ? `Cumbre Internacional sobre ${focusName}`
+        : 'Cumbre Geopolítica Multilateral',
+      crisisDescription:
+        'Potencias regionales y mundiales se sientan a la mesa para negociar embargos comerciales, coaliciones defensivas, pactos de paz y control nuclear.',
+      instigatorCountryName: focusName ?? undefined,
+      participants,
+    });
+  }, []);
+
+  const openPendingCrisisSummit = useCallback(() => {
+    const sim = simRef.current;
+    if (!sim || !sim.pendingMultilateralCrisis) return;
+    const crisis = sim.pendingMultilateralCrisis;
+    const instigator = sim.countries[crisis.instigatorId];
+    const participants = buildMultilateralSummitParticipants(
+      sim,
+      crisis.participantIds[0],
+      crisis.instigatorId
+    );
+    sim.pendingMultilateralCrisis = null;
+    bumpRender();
+    if (participants.length < 2) return;
+    soundEngine.playEvent();
+    setMultilateralSummit({
+      crisisType: crisis.type,
+      crisisTitle: crisis.title,
+      crisisDescription: crisis.description,
+      instigatorCountryName: instigator ? getCountryName(instigator) : undefined,
+      participants,
+    });
+  }, [bumpRender]);
+
   // PC Keyboard Shortcuts
   useEffect(() => {
     if (screen !== 'PLAYING') return;
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (meetingTargetId !== null) {
+      if (meetingTargetId !== null || multilateralSummit !== null) {
         return;
       }
       if (
@@ -1425,8 +1474,12 @@ export default function App() {
         setMapMode('political');
       } else if (e.key === '2') {
         setMapMode('diplomatic');
+      } else if (e.key === '3') {
+        setMapMode('terrain');
       } else if (e.key === 'Escape') {
-        if (achievementsOpen) {
+        if (timelapseOpen) {
+          setTimelapseOpen(false);
+        } else if (achievementsOpen) {
           setAchievementsOpen(false);
         } else if (treeCountryId !== null) {
           setTreeCountryId(null);
@@ -1458,6 +1511,8 @@ export default function App() {
     searchOpen,
     treeCountryId,
     meetingTargetId,
+    multilateralSummit,
+    timelapseOpen,
     empireHighlight,
     achievementsOpen,
     launchingNuke,
@@ -1478,7 +1533,7 @@ export default function App() {
     const timer = window.setInterval(() => {
       const sim = simRef.current;
       if (!sim) return;
-      if (meetingTargetId !== null && !sim.isMultiplayer) return;
+      if ((meetingTargetId !== null || multilateralSummit !== null || timelapseOpen) && !sim.isMultiplayer) return;
       if (sim.isMultiplayer && sim.outcome !== 'none') return;
 
       const prevOfferCount = sim.diplomaticOffers.length;
@@ -1511,6 +1566,8 @@ export default function App() {
     speed,
     isRemoteGuest,
     meetingTargetId,
+    multilateralSummit,
+    timelapseOpen,
     bumpRender,
     user?.uid,
     saveLocalNow,
@@ -1526,7 +1583,7 @@ export default function App() {
     const timer = window.setInterval(() => {
       const sim = simRef.current;
       if (!sim) return;
-      if (meetingTargetId !== null && !sim.isMultiplayer) return;
+      if ((meetingTargetId !== null || multilateralSummit !== null || timelapseOpen) && !sim.isMultiplayer) return;
       if (sim.isMultiplayer && sim.outcome !== 'none') return;
       stepSimulationSecond(sim);
       if (sim.isMultiplayer) {
@@ -1536,7 +1593,16 @@ export default function App() {
     }, intervalMs);
 
     return () => window.clearInterval(timer);
-  }, [screen, speed, isRemoteGuest, meetingTargetId, bumpRender, scheduleHostBroadcast]);
+  }, [
+    screen,
+    speed,
+    isRemoteGuest,
+    meetingTargetId,
+    multilateralSummit,
+    timelapseOpen,
+    bumpRender,
+    scheduleHostBroadcast,
+  ]);
 
   // Guest smooth visual interpolation for particles and active naval landings between Host snapshots
   useEffect(() => {
@@ -1868,40 +1934,6 @@ export default function App() {
 
   const lastCampaign = mergedCampaigns[0] ?? null;
 
-  const renderOnlineDevBanner = () =>
-    onlineDevNotice ? (
-      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[90] w-[min(94vw,470px)] bg-[#111B2B]/98 border border-amber-500/80 shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="px-2 py-1 bg-amber-500/15 border border-amber-500/50 flex items-center justify-center shrink-0">
-            <span className="font-mono-num text-[10px] font-bold text-amber-300">28/11/2026</span>
-          </div>
-          <span className="text-xs sm:text-sm font-bold text-amber-200 leading-snug">
-            El online estará listo para el 28/11/2026.
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {!user && (
-            <button
-              type="button"
-              onClick={() => void signInWithGoogle()}
-              disabled={authBusy}
-              className="px-2.5 py-1 bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-[11px] font-semibold cursor-pointer"
-            >
-              Google
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setOnlineDevNotice(false)}
-            aria-label="Cerrar aviso"
-            className="p-1 text-slate-400 hover:text-white cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-    ) : null;
-
   useEffect(() => {
     if (!isAdmin && adminModalOpen) {
       setAdminModalOpen(false);
@@ -2010,7 +2042,6 @@ export default function App() {
   if (screen === 'DEVICE_SELECT') {
     return (
       <>
-        {renderOnlineDevBanner()}
         <DeviceModeScreen
           onStartPlay={(difficulty) => {
             setSelectedDifficulty(difficulty);
@@ -2046,7 +2077,6 @@ export default function App() {
   if (screen === 'ONLINE_LOBBY') {
     return (
       <>
-        {renderOnlineDevBanner()}
         <OnlineLobbyScreen
           deviceMode={deviceMode}
           onChangeDeviceMode={() => {}}
@@ -2060,7 +2090,7 @@ export default function App() {
           }}
           onLeaveRoom={handleLeaveOnlineRoom}
           onHostStartMatch={handleHostStartMatch}
-          onBack={() => setScreen('COUNTRY_SELECT')}
+          onBack={() => setScreen('DEVICE_SELECT')}
         />
         <PWAInstallBanner />
         <OfflineIndicator />
@@ -2115,7 +2145,6 @@ export default function App() {
   if (screen === 'COUNTRY_SELECT' || !simRef.current) {
     return (
       <>
-        {renderOnlineDevBanner()}
         <CountrySelectScreen
           deviceMode={deviceMode}
           difficulty={selectedDifficulty}
@@ -2521,7 +2550,7 @@ export default function App() {
           )}
 
           {/* Pantalla completa al tocar o hacer clic en cualquier país extranjero */}
-          {showForeignPopup && meetingTargetId === null && (
+          {showForeignPopup && meetingTargetId === null && multilateralSummit === null && (
             <CountryActionPopup
               deviceMode={deviceMode}
               sim={sim}
@@ -2532,6 +2561,10 @@ export default function App() {
               onStartMeeting={(id) => {
                 soundEngine.playClick();
                 setMeetingTargetId(id);
+              }}
+              onStartMultilateralSummit={(id) => {
+                setSelectedId(sim.playerId);
+                openMultilateralSummit(id);
               }}
               onStartNukeTarget={() => {
                 soundEngine.playClick();
@@ -2670,6 +2703,148 @@ export default function App() {
             </div>
           )}
 
+          {/* Emergency Global Crisis Multilateral Summit Alert */}
+          {!activeHumanOffer &&
+            !sim.pendingProposal &&
+            !sim.isMultiplayer &&
+            sim.pendingMultilateralCrisis &&
+            multilateralSummit === null &&
+            !showForeignPopup && (
+              <div
+                className={
+                  isMobile
+                    ? 'absolute top-2 left-2 right-2 z-30 bg-[#140E1F]/98 border-2 border-red-500/80 p-3 shadow-2xl flex flex-col gap-2.5'
+                    : 'absolute top-3 left-1/2 -translate-x-1/2 z-30 w-[min(94vw,540px)] bg-[#140E1F]/95 border-2 border-red-500/80 px-4 py-3 shadow-2xl flex items-center gap-4'
+                }
+              >
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="w-9 h-9 bg-red-500/20 border border-red-500/60 flex items-center justify-center shrink-0">
+                    <Globe className="w-5 h-5 text-red-400" />
+                  </div>
+                  <div className="text-xs min-w-0 flex-1">
+                    <div className="font-bold text-red-300 truncate">
+                      {sim.pendingMultilateralCrisis.title}
+                    </div>
+                    <div className="text-slate-200 leading-snug line-clamp-2 mt-0.5">
+                      {sim.pendingMultilateralCrisis.description}
+                    </div>
+                  </div>
+                </div>
+                <div className={isMobile ? 'grid grid-cols-2 gap-2' : 'flex items-center gap-1.5 shrink-0'}>
+                  <button
+                    type="button"
+                    onClick={openPendingCrisisSummit}
+                    className={`bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap ${
+                      isMobile ? 'min-h-[42px] py-2 px-3' : 'px-3.5 py-2'
+                    }`}
+                  >
+                    Entrar a Cumbre
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sim.pendingMultilateralCrisis = null;
+                      bumpRender();
+                    }}
+                    className={`bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs border border-slate-700 cursor-pointer ${
+                      isMobile ? 'min-h-[42px] py-2 px-3' : 'px-3 py-2'
+                    }`}
+                  >
+                    Ignorar
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {/* Floating Emergency Stand Button (<30% territory or active 15s countdown) */}
+          {(() => {
+            const emergencyStatus = getEmergencyStandStatus(sim, sim.playerId);
+            const showEmergencyHud =
+              sim.countries[sim.playerId]?.alive &&
+              !showForeignPopup &&
+              meetingTargetId === null &&
+              multilateralSummit === null &&
+              (emergencyStatus.belowThreshold || emergencyStatus.activeSecondsLeft > 0);
+            if (!showEmergencyHud) return null;
+
+            const pctBar =
+              emergencyStatus.activeSecondsLeft > 0
+                ? Math.min(
+                    100,
+                    Math.round(
+                      (emergencyStatus.activeSecondsLeft / EMERGENCY_STAND_DURATION_SECONDS) * 100
+                    )
+                  )
+                : 0;
+
+            return (
+              <div
+                className={`absolute z-25 ${
+                  isMobile
+                    ? 'bottom-16 left-2 right-2'
+                    : 'bottom-12 right-3 w-[340px]'
+                } bg-[#1A0C12]/96 border-2 border-red-500/85 shadow-2xl overflow-hidden`}
+              >
+                {emergencyStatus.activeSecondsLeft > 0 ? (
+                  <div className="px-3.5 py-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-extrabold text-amber-300 flex items-center gap-1.5">
+                        <Flame className="w-4 h-4 text-red-400 shrink-0" />
+                        <span>Último Bastión · Ataque ×2</span>
+                      </span>
+                      <span className="font-mono-num font-extrabold text-white text-sm">
+                        {emergencyStatus.activeSecondsLeft}s
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-red-200/90 font-mono-num">
+                      Ingresos detenidos ($0/s) · Territorio actual {emergencyStatus.territoryPct}%
+                    </div>
+                    <div className="h-1.5 w-full bg-slate-950 overflow-hidden">
+                      <div
+                        className="h-full bg-amber-400 transition-[width] duration-200"
+                        style={{ width: `${pctBar}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!emergencyStatus.eligible}
+                    onClick={() => {
+                      void handleExecuteAction({ type: 'emergency_stand' }).then((res) => {
+                        setDefenseFeedback({ text: res.message, ok: res.ok });
+                      });
+                    }}
+                    className="w-full min-h-[52px] px-3.5 py-2.5 bg-red-600 hover:bg-red-500 disabled:bg-slate-900 disabled:text-slate-400 text-white text-left flex items-center justify-between gap-3 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Flame className="w-5 h-5 text-amber-300 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-extrabold leading-tight truncate">
+                          {emergencyStatus.cooldownSecondsLeft > 0
+                            ? `Último Bastión en recarga (${emergencyStatus.cooldownSecondsLeft}s)`
+                            : 'Último Bastión · Movilización Total'}
+                        </div>
+                        <div className="text-[11px] text-amber-100/95 font-mono-num truncate mt-0.5">
+                          {emergencyStatus.territoryPct}% territorio ·{' '}
+                          {emergencyStatus.moneyToConvert > 0
+                            ? `$${emergencyStatus.moneyToConvert.toLocaleString('es-ES')} → +${emergencyStatus.soldiersToGain.toLocaleString('es-ES')} sold.`
+                            : 'Ataque ×2 (15s)'}{' '}
+                          · $0/s
+                        </div>
+                      </div>
+                    </div>
+                    {emergencyStatus.eligible && (
+                      <span className="px-2.5 py-1 bg-amber-400 text-slate-950 font-extrabold text-xs font-mono-num shrink-0 whitespace-nowrap">
+                        ×2 · 15s
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Bottom-left Minimap & Map Modes */}
           <div
             className={`absolute z-20 pointer-events-none ${
@@ -2778,6 +2953,15 @@ export default function App() {
             }}
             defenseFeedback={defenseFeedback}
             onOpenTree={() => openCountryTree(sim.playerId)}
+            onStartMultilateralSummit={() => {
+              if (isMobile) setMobileDrawerOpen(false);
+              openMultilateralSummit();
+            }}
+            onOpenTimelapse={() => {
+              soundEngine.playClick();
+              if (isMobile) setMobileDrawerOpen(false);
+              setTimelapseOpen(true);
+            }}
           />
         )}
       </div>
@@ -2904,6 +3088,35 @@ export default function App() {
         />
       )}
 
+      {multilateralSummit !== null && (
+        <MultilateralSummitModal
+          sim={sim}
+          crisisType={multilateralSummit.crisisType}
+          crisisTitle={multilateralSummit.crisisTitle}
+          crisisDescription={multilateralSummit.crisisDescription}
+          instigatorCountryName={multilateralSummit.instigatorCountryName}
+          participants={multilateralSummit.participants}
+          onApplyOutcome={async (participantIds, outcome) => {
+            const res = await handleExecuteAction({
+              type: 'apply_multilateral_outcome',
+              participantIds,
+              outcome,
+            });
+            return res.multilateralResult ?? null;
+          }}
+          onClose={() => {
+            setMultilateralSummit(null);
+          }}
+        />
+      )}
+
+      {timelapseOpen && (
+        <TimelapseModal
+          sim={sim}
+          onClose={() => setTimelapseOpen(false)}
+        />
+      )}
+
       {achievementsOpen && (
         <AchievementsModal
           profile={achievementProfile}
@@ -2930,6 +3143,7 @@ export default function App() {
           handlePlayerMutation();
         }}
         onRestartMenu={() => void handleExitToMenu()}
+        onOpenTimelapse={() => setTimelapseOpen(true)}
       />
 
       {renderAchievementToast()}

@@ -9,7 +9,9 @@ import {
   REBEL_RECRUIT_COST,
   TREATY_ALLIANCE,
   TREATY_WAR,
+  activateEmergencyStand,
   applyDiplomaticMeetingOutcome,
+  applyMultilateralSummitOutcome,
   buildAntiNukeAt,
   buildBarracksAt,
   buildCity,
@@ -20,6 +22,7 @@ import {
   completeFocusNode,
   declareWar,
   evaluateFocusNodeStatus,
+  executeEspionageOperation,
   getAntiNukeCost,
   getArmyCap,
   getArmyRecruitAmount,
@@ -28,11 +31,14 @@ import {
   getCityCost,
   getCityIncome,
   getCountryName,
+  getEmergencyStandStatus,
   getEnemies,
+  getEspionageCost,
   getGiftMoneyPerRel,
   getGoldMineCost,
   getGoldMineIncome,
   getNukeCost,
+  getPortCost,
   getRebellionStatus,
   getRelation,
   hasCoast,
@@ -45,16 +51,22 @@ import {
   requestAllyHelp,
   requestHumanPeace,
   respondToHumanDiplomaticOffer,
+  selectMilitaryDoctrine,
   sendDiplomaticGift,
   startRebellion,
   suppressRebellion,
+  toggleNavalBlockade,
+  type EspionageOpType,
+  type MilitaryDoctrine,
   type SimulationState,
 } from './gameSimulation';
 import { MAP_H, MAP_W } from './mapRasterizer';
 import { getCountryGenealogyTree } from '../data/countryTrees';
 import type {
   AppliedMeetingResult,
+  AppliedMultilateralResult,
   DiplomaticMeetingOutcome,
+  MultilateralResolutionOutcome,
 } from '../types/diplomacy';
 
 export type GameActionPayload =
@@ -77,13 +89,23 @@ export type GameActionPayload =
   | { type: 'start_rebellion' }
   | { type: 'suppress_rebellion'; targetId: number }
   | { type: 'complete_focus'; nodeId: string }
-  | { type: 'apply_meeting_outcome'; targetId: number; outcome: DiplomaticMeetingOutcome };
+  | { type: 'select_doctrine'; doctrine: Exclude<MilitaryDoctrine, 'none'> }
+  | { type: 'espionage_op'; targetId: number; op: EspionageOpType }
+  | { type: 'toggle_naval_blockade'; targetId: number }
+  | { type: 'emergency_stand' }
+  | { type: 'apply_meeting_outcome'; targetId: number; outcome: DiplomaticMeetingOutcome }
+  | {
+      type: 'apply_multilateral_outcome';
+      participantIds: number[];
+      outcome: MultilateralResolutionOutcome;
+    };
 
 export interface GameActionResult {
   ok: boolean;
   message: string;
   needsPort?: boolean;
   meetingResult?: AppliedMeetingResult;
+  multilateralResult?: AppliedMultilateralResult;
 }
 
 /**
@@ -177,8 +199,9 @@ export function validateGameActionLocally(
 
     case 'build_port': {
       if (!c.alive) return { ok: false, message: 'País inactivo.' };
-      if (c.money < PORT_COST) {
-        return { ok: false, message: `Necesitas $${PORT_COST} de dinero.` };
+      const portCost = getPortCost(c);
+      if (c.money < portCost) {
+        return { ok: false, message: `Necesitas $${portCost} de dinero.` };
       }
       if (!hasCoast(sim, actorCountryId)) {
         return { ok: false, message: 'Tu país no tiene costa al mar para construir un Puerto.' };
@@ -401,6 +424,38 @@ export function validateGameActionLocally(
       return null;
     }
 
+    case 'emergency_stand': {
+      const st = getEmergencyStandStatus(sim, actorCountryId);
+      if (st.activeSecondsLeft > 0) {
+        return {
+          ok: false,
+          message: `Movilización de emergencia ya activa (${st.activeSecondsLeft}s restantes).`,
+        };
+      }
+      if (!st.belowThreshold) {
+        return {
+          ok: false,
+          message: `Disponible solo con menos del 30% de tu territorio (tienes ${st.territoryPct}%).`,
+        };
+      }
+      if (st.cooldownSecondsLeft > 0) {
+        return {
+          ok: false,
+          message: `Botón de emergencia en recarga (${st.cooldownSecondsLeft}s restantes).`,
+        };
+      }
+      return null;
+    }
+
+    case 'espionage_op': {
+      if (!c.alive) return { ok: false, message: 'País inactivo.' };
+      const cost = getEspionageCost(sim, action.op);
+      if (c.money < cost) {
+        return { ok: false, message: `Necesitas $${cost.toLocaleString('es-ES')} para esta operación.` };
+      }
+      return null;
+    }
+
     default:
       return null;
   }
@@ -579,6 +634,22 @@ export function executeGameAction(
       return completeFocusNode(sim, actorCountryId, action.nodeId);
     }
 
+    case 'select_doctrine': {
+      return selectMilitaryDoctrine(sim, actorCountryId, action.doctrine);
+    }
+
+    case 'espionage_op': {
+      return executeEspionageOperation(sim, actorCountryId, action.targetId, action.op);
+    }
+
+    case 'toggle_naval_blockade': {
+      return toggleNavalBlockade(sim, actorCountryId, action.targetId);
+    }
+
+    case 'emergency_stand': {
+      return activateEmergencyStand(sim, actorCountryId);
+    }
+
     case 'apply_meeting_outcome': {
       const result = applyDiplomaticMeetingOutcome(
         sim,
@@ -590,6 +661,20 @@ export function executeGameAction(
         ok: true,
         message: result.outcome.diplomaticHeadline,
         meetingResult: result,
+      };
+    }
+
+    case 'apply_multilateral_outcome': {
+      const result = applyMultilateralSummitOutcome(
+        sim,
+        actorCountryId,
+        action.participantIds,
+        action.outcome
+      );
+      return {
+        ok: true,
+        message: result.outcome.headline,
+        multilateralResult: result,
       };
     }
   }

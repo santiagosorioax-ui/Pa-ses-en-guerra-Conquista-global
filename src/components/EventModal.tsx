@@ -1,4 +1,4 @@
-import { Globe, RotateCcw, Trophy, AlertTriangle } from 'lucide-react';
+import { Film, Globe, RotateCcw, Trophy, AlertTriangle } from 'lucide-react';
 import {
   getCountryName,
   resolveEventChoice,
@@ -12,6 +12,7 @@ interface EventModalProps {
   onResolved: () => void;
   onContinueSandbox: () => void;
   onRestartMenu: () => void;
+  onOpenTimelapse?: () => void;
 }
 
 export function EventModal({
@@ -20,6 +21,7 @@ export function EventModal({
   onResolved,
   onContinueSandbox,
   onRestartMenu,
+  onOpenTimelapse,
 }: EventModalProps) {
   if (sim.outcome !== 'none') {
     const player = sim.countries[sim.playerId];
@@ -69,7 +71,18 @@ export function EventModal({
                 : `El último territorio de ${getCountryName(player)} ha caído bajo control enemigo. Tu campaña estratégica ha concluido.`}
           </p>
 
-          <div className="flex items-center gap-3 pt-2">
+          {onOpenTimelapse && (sim.timelapseFrames?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={onOpenTimelapse}
+              className="w-full py-2.5 px-4 bg-[#0B121E] hover:bg-slate-800 border border-amber-500/50 text-amber-300 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Film className="w-4 h-4 shrink-0" />
+              <span>Ver Timelapse Histórico (15s) y Compartir</span>
+            </button>
+          )}
+
+          <div className="flex items-center gap-3 pt-1">
             {!sim.isMultiplayer && isVictory && (
               <button
                 onClick={onContinueSandbox}

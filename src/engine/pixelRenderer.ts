@@ -1,6 +1,9 @@
 import {
   MAP_H,
   MAP_W,
+  TERRAIN_DESERT,
+  TERRAIN_JUNGLE,
+  TERRAIN_MOUNTAINS,
   type WorldMapData,
 } from './mapRasterizer';
 import {
@@ -67,7 +70,7 @@ export class PixelMapRenderer {
     sim.dirtyPixels = false;
 
     const { ownerGrid, mapData, countries } = sim;
-    const { oceanBand, terrainShade, ownerGrid: origOwnerGrid } = mapData;
+    const { oceanBand, terrainShade, terrainType, ownerGrid: origOwnerGrid } = mapData;
 
     let empireTargetLookup: Uint8Array | null = null;
     if (empireHighlight && empireHighlight.targetCountryIds.length > 0) {
@@ -134,10 +137,35 @@ export class PixelMapRenderer {
           continue;
         }
 
-        const base = countryRgb[owner];
-        let r = base[0] + terrainShade[idx];
-        let g = base[1] + terrainShade[idx];
-        let b = base[2] + terrainShade[idx];
+        let r: number;
+        let g: number;
+        let b: number;
+        if (mapMode === 'terrain') {
+          const tt = terrainType[idx];
+          if (tt === TERRAIN_MOUNTAINS) {
+            r = 128 + terrainShade[idx] * 2;
+            g = 114 + terrainShade[idx] * 2;
+            b = 104 + terrainShade[idx] * 2;
+          } else if (tt === TERRAIN_JUNGLE) {
+            r = 34 + terrainShade[idx];
+            g = 112 + terrainShade[idx];
+            b = 64 + terrainShade[idx];
+          } else if (tt === TERRAIN_DESERT) {
+            r = 188 + terrainShade[idx];
+            g = 158 + terrainShade[idx];
+            b = 98 + terrainShade[idx];
+          } else {
+            // Plains
+            r = 106 + terrainShade[idx];
+            g = 148 + terrainShade[idx];
+            b = 88 + terrainShade[idx];
+          }
+        } else {
+          const base = countryRgb[owner];
+          r = base[0] + terrainShade[idx];
+          g = base[1] + terrainShade[idx];
+          b = base[2] + terrainShade[idx];
+        }
 
         const left = x > 0 ? ownerGrid[idx - 1] : -1;
         const right = x + 1 < MAP_W ? ownerGrid[idx + 1] : -1;

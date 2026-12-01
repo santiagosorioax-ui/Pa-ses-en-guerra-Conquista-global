@@ -5,17 +5,21 @@ import {
   Castle,
   Coins,
   Crown,
+  Film,
   Flame,
   GitFork,
+  Globe,
   Handshake,
   Pickaxe,
   Radar,
   Radiation,
   ScrollText,
   Shield,
+  Ship,
   Swords,
   TrendingUp,
   X,
+  Zap,
 } from 'lucide-react';
 import { getCountryGenealogyTree } from '../data/countryTrees';
 import type { DeviceMode } from './DeviceModeScreen';
@@ -25,13 +29,14 @@ import {
   BARRACKS_RADIUS,
   DEFENSE_COST,
   DEFENSE_RADIUS,
+  EMERGENCY_STAND_DURATION_SECONDS,
   HARD_PLAYER_ARMY_PER_SECOND,
   MAX_CITIES_PER_MONTH,
   MAX_CITIES_TOTAL,
   MAX_GOLD_MINES_PER_MONTH,
   MAX_GOLD_MINES_TOTAL,
+  MILITARY_DOCTRINES,
   NUKE_RADIUS,
-  PORT_COST,
   SUPPRESS_REBELLION_COST,
   TREATY_ALLIANCE,
   TREATY_WAR,
@@ -48,6 +53,7 @@ import {
   getCountryDefensePct,
   getCountryName,
   getCountryRebellionStrength,
+  getEmergencyStandStatus,
   getEnemies,
   getGoldMineCost,
   getGoldMineIncome,
@@ -55,8 +61,10 @@ import {
   getMoneyCap,
   getNukeCost,
   getOccupiedNationsBy,
+  getPortCost,
   getRelation,
   getTopRelations,
+  getTradeRouteSummary,
   hasCoast,
   hasTreaty,
   isCountryCoveredByBarracks,
@@ -88,6 +96,8 @@ interface CommandDrawerProps {
   onToggleLaunchNuke: () => void;
   defenseFeedback: { text: string; ok: boolean } | null;
   onOpenTree: () => void;
+  onStartMultilateralSummit?: () => void;
+  onOpenTimelapse?: () => void;
 }
 
 export function CommandDrawer({
@@ -110,6 +120,8 @@ export function CommandDrawer({
   onToggleLaunchNuke,
   defenseFeedback,
   onOpenTree,
+  onStartMultilateralSummit,
+  onOpenTimelapse,
 }: CommandDrawerProps) {
   const [feedback, setFeedback] = useState<{ text: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -149,6 +161,9 @@ export function CommandDrawer({
   const antiNukeCost = getAntiNukeCost(sim.difficulty);
   const barracksCost = getBarracksCost(sim.difficulty);
   const nukeCost = getNukeCost(sim, player.id);
+  const portCost = getPortCost(player);
+  const tradeSummary = getTradeRouteSummary(sim, player.id);
+  const emergencyStatus = getEmergencyStandStatus(sim, player.id);
   const playerTree = getCountryGenealogyTree(player.seed);
   const completedFocusCount = (player.completedFocusIds ?? []).length;
   const readyFocusCount = player.alive
@@ -310,6 +325,129 @@ export function CommandDrawer({
               </span>
             </button>
 
+            {/* Doctrina Militar (Terreno y Estrategia) */}
+            {player.alive && (
+              <div className="bg-[#0B121E] border border-slate-800 p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Doctrina Militar</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    {player.militaryDoctrine && player.militaryDoctrine !== 'none'
+                      ? MILITARY_DOCTRINES.find((d) => d.id === player.militaryDoctrine)?.name
+                      : 'Sin doctrina'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {MILITARY_DOCTRINES.map((doc) => {
+                    const active = player.militaryDoctrine === doc.id;
+                    const activeCls =
+                      doc.accent === 'amber'
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : doc.accent === 'emerald'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-sky-500/20 border-sky-400 text-sky-200';
+                    const shortLabel =
+                      doc.id === 'blitzkrieg'
+                        ? 'Relámpago'
+                        : doc.id === 'fortress'
+                          ? 'Fortaleza'
+                          : 'Naval';
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        disabled={busy}
+                        title={`${doc.name}: ${doc.bonuses.join(' · ')}`}
+                        onClick={() => void runAction({ type: 'select_doctrine', doctrine: doc.id })}
+                        className={`px-2 py-1.5 border text-[11px] font-semibold transition-colors cursor-pointer truncate ${
+                          active
+                            ? activeCls
+                            : 'bg-[#111B2B] border-slate-700 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        {shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+                {(player.ports.length > 0 || tradeSummary.blockedCount > 0) && (
+                  <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[10px] font-mono-num">
+                    <span className="text-sky-300 flex items-center gap-1">
+                      <Ship className="w-3 h-3 shrink-0" />
+                      <span>
+                        Rutas navales: {tradeSummary.activeCount} (+{tradeSummary.bonusPct}% industria)
+                      </span>
+                    </span>
+                    {tradeSummary.blockedCount > 0 && (
+                      <span className="text-red-400 font-semibold">
+                        {tradeSummary.blockedCount} bloq.
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Botón de Emergencia: Último Bastión (<30% territorio) */}
+            {player.alive && (emergencyStatus.belowThreshold || emergencyStatus.activeSecondsLeft > 0) && (
+              <div className="bg-[#1B0D14] border border-red-500/80 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-red-300 flex items-center gap-1.5">
+                    <Flame className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Último Bastión ({emergencyStatus.territoryPct}% territorio)</span>
+                  </span>
+                  {emergencyStatus.activeSecondsLeft > 0 ? (
+                    <span className="font-mono-num font-bold text-amber-300">
+                      {emergencyStatus.activeSecondsLeft}s
+                    </span>
+                  ) : emergencyStatus.cooldownSecondsLeft > 0 ? (
+                    <span className="font-mono-num text-slate-400">
+                      Recarga {emergencyStatus.cooldownSecondsLeft}s
+                    </span>
+                  ) : null}
+                </div>
+
+                {emergencyStatus.activeSecondsLeft > 0 ? (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] text-amber-200 font-semibold">
+                      Ataque ×2 activo · Ingresos detenidos ($0/s)
+                    </div>
+                    <div className="h-1.5 w-full bg-slate-950 overflow-hidden">
+                      <div
+                        className="h-full bg-amber-400 transition-[width] duration-200"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (emergencyStatus.activeSecondsLeft /
+                                EMERGENCY_STAND_DURATION_SECONDS) *
+                                100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy || !emergencyStatus.eligible}
+                    onClick={() => void runAction({ type: 'emergency_stand' })}
+                    className="w-full min-h-[44px] px-3 py-2.5 bg-red-600 hover:bg-red-500 disabled:opacity-45 text-white font-bold text-xs flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors"
+                  >
+                    <span>Movilización Total · Ataque ×2 (15s)</span>
+                    <span className="font-mono-num text-[11px] font-medium text-amber-200">
+                      {emergencyStatus.moneyToConvert > 0
+                        ? `$${emergencyStatus.moneyToConvert.toLocaleString('es-ES')} → +${emergencyStatus.soldiersToGain.toLocaleString('es-ES')} soldados · $0/s`
+                        : 'Ataque ×2 durante 15s · Ingresos $0/s'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Botón Ejército: gastar dinero en soldados + botón Max */}
             <div className="space-y-1.5">
               <div className="flex items-stretch gap-1.5">
@@ -435,13 +573,13 @@ export function CommandDrawer({
                       {!canBuildPort
                         ? 'Sin costa marítima disponible'
                         : inspected
-                          ? `Orientado hacia ${getCountryName(inspected)}`
-                          : 'Necesario para atacar países por mar'}
+                          ? `Hacia ${getCountryName(inspected)} · Abre rutas comerciales`
+                          : 'Ataque naval y rutas comerciales (+15%/ruta)'}
                     </div>
                   </div>
                 </div>
                 <span className="font-mono-num text-xs text-amber-300 font-semibold shrink-0">
-                  ${PORT_COST}
+                  ${portCost.toLocaleString('es-ES')}
                 </span>
               </button>
 
@@ -720,6 +858,27 @@ export function CommandDrawer({
 
         {activeTab === 'diplomacy' && (
           <>
+            {!sim.isMultiplayer && player.alive && onStartMultilateralSummit && (
+              <button
+                type="button"
+                onClick={onStartMultilateralSummit}
+                className="w-full p-3 bg-[#0E1B30] hover:bg-sky-950/60 border border-sky-500/60 text-left flex items-center justify-between gap-2.5 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Globe className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-sky-200 truncate">
+                      Cumbre Multilateral (3–4 países)
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      Debate con potencias IA: embargos, coaliciones y pactos
+                    </div>
+                  </div>
+                </div>
+                <span className="text-[11px] font-semibold text-sky-300 shrink-0">Convocar</span>
+              </button>
+            )}
+
             <div className="space-y-2">
               <h3 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                 <Shield className="w-3.5 h-3.5 text-sky-400" />
@@ -878,7 +1037,27 @@ export function CommandDrawer({
         )}
 
         {activeTab === 'chronicle' && (
-          <div className="space-y-2">
+          <div className="space-y-3">
+            {onOpenTimelapse && (
+              <button
+                type="button"
+                onClick={onOpenTimelapse}
+                className="w-full p-2.5 bg-[#0E1B30] hover:bg-amber-950/40 border border-amber-500/60 text-left flex items-center justify-between gap-2.5 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Film className="w-4 h-4 text-amber-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-amber-200 truncate">
+                      Ver Timelapse Histórico (15s)
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      Reproduce la evolución del mapa ({sim.timelapseFrames?.length ?? 0} fotogramas)
+                    </div>
+                  </div>
+                </div>
+                <span className="text-[11px] font-semibold text-amber-300 shrink-0">Ver</span>
+              </button>
+            )}
             <h3 className="text-xs font-semibold text-slate-200">Crónica Geopolítica Mundial</h3>
             <div className="space-y-1.5">
               {sim.chronicle.map((entry) => {

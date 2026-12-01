@@ -20,7 +20,6 @@ import {
   formatFirestoreUserError,
   handleFirestoreError,
   isFirestoreQuotaCooldownActive,
-  isOnlineTesterUser,
   withTimeout,
 } from '../firebase';
 import {
@@ -79,9 +78,6 @@ function generateFourDigitCode(): string {
 }
 
 export async function createMultiplayerRoom(user: User): Promise<string> {
-  if (!isOnlineTesterUser(user)) {
-    throw new Error('El modo online está en desarrollo y solo está habilitado para cuentas autorizadas de prueba.');
-  }
   const hostName = sanitizeDisplayName(user);
   let chosenCode: string | null = null;
 
@@ -152,9 +148,6 @@ export async function createMultiplayerRoom(user: User): Promise<string> {
 }
 
 export async function joinMultiplayerRoom(user: User, rawCode: string): Promise<MultiplayerRoom> {
-  if (!isOnlineTesterUser(user)) {
-    throw new Error('El modo online está en desarrollo y solo está habilitado para cuentas autorizadas de prueba.');
-  }
   const code = rawCode.trim();
   if (!/^[0-9]{4}$/.test(code)) {
     throw new Error('El código debe tener exactamente 4 dígitos numéricos.');

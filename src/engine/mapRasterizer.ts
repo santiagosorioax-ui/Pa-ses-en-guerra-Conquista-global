@@ -27,10 +27,17 @@ export function latToY(lat: number): number {
   return Math.max(0, Math.min(MAP_H - 1, y));
 }
 
+export const TERRAIN_OCEAN = 0;
+export const TERRAIN_PLAINS = 1;
+export const TERRAIN_MOUNTAINS = 2;
+export const TERRAIN_JUNGLE = 3;
+export const TERRAIN_DESERT = 4;
+
 export interface WorldMapData {
   ownerGrid: Int16Array; // -1 = ocean, 0..194 = country id
   originalGrid: Int16Array;
   oceanBand: Uint8Array; // 0 = land, 1 = coastal shallow, 2 = shelf, 3 = deep ocean
+  terrainType: Uint8Array; // 0 = ocean, 1 = plains, 2 = mountains, 3 = jungle/forest, 4 = desert/arid
   terrainShade: Int8Array; // subtle pixel texture offset (-8..+8)
   capitalX: Int16Array;
   capitalY: Int16Array;
@@ -303,16 +310,93 @@ export function buildWorldMapData(): WorldMapData {
     }
   }
 
-  // Deterministic pixel-art relief / ocean dither texture
+  // Deterministic geographic topography + pixel-art relief texture
+  const terrainType = new Uint8Array(TOTAL_PIXELS);
   const terrainShade = new Int8Array(TOTAL_PIXELS);
+
+  const classifyTopography = (lon: number, lat: number, hash: number): number => {
+    const jitter = ((hash % 11) - 5) * 0.45;
+    const l = lat + jitter;
+    const g = lon + jitter * 1.2;
+
+    // Major mountain ranges (Andes, Rockies, Alps/Pyrenees/Carpathians, Caucasus/Anatolia/Zagros, Himalayas/Tibet/Altai, East African Highlands, Japan/Korea)
+    const inAndes = g >= -79 && g <= -64 && l >= -52 && l <= 10 && Math.abs(g - (-71 - Math.max(0, l) * 0.35)) < 4.5;
+    const inRockies = g >= -125 && g <= -103 && l >= 20 && l <= 61 && Math.abs(g - (-112 - (l - 38) * 0.45)) < 6.5;
+    const inAlpsEurope =
+      (g >= 4 && g <= 18 && l >= 44.5 && l <= 48.2) || // Alps (Switzerland, Austria, N Italy)
+      (g >= -2 && g <= 3.5 && l >= 42 && l <= 43.6) || // Pyrenees
+      (g >= 18 && g <= 27 && l >= 44 && l <= 49.5) || // Carpathians
+      (g >= 5 && g <= 17 && l >= 59 && l <= 69); // Scandinavian mountains
+    const inCaucasusIran =
+      (g >= 35 && g <= 52 && l >= 36 && l <= 43.8) || // Anatolia / Caucasus
+      (g >= 45 && g <= 74 && l >= 28 && l <= 41); // Zagros / Hindu Kush / Pamir
+    const inHimalayaTibet =
+      (g >= 72 && g <= 105 && l >= 26 && l <= 43) || // Himalayas / Tibetan Plateau / Tian Shan
+      (g >= 84 && g <= 115 && l >= 44 && l <= 53); // Altai / Sayan
+    const inEthiopiaRift = g >= 34 && g <= 43 && l >= 4 && l <= 15.5;
+    const inJapanKorea = g >= 127 && g <= 142 && l >= 33 && l <= 44 && hash % 3 !== 0;
+
+    if (
+      inAndes ||
+      inRockies ||
+      inAlpsEurope ||
+      inCaucasusIran ||
+      inHimalayaTibet ||
+      inEthiopiaRift ||
+      inJapanKorea
+    ) {
+      return TERRAIN_MOUNTAINS;
+    }
+
+    // Major jungles & dense boreal forests (Amazon, Congo, Central America, SE Asia, Taiga)
+    const inAmazon = g >= -76 && g <= -46 && l >= -14 && l <= 6;
+    const inCentralAmerica = g >= -92 && g <= -76 && l >= 6 && l <= 20;
+    const inCongo = g >= 9 && g <= 30 && l >= -7 && l <= 6;
+    const inSeAsia = g >= 94 && g <= 148 && l >= -10 && l <= 23;
+    const inTaiga =
+      (g >= 45 && g <= 150 && l >= 57 && l <= 68 && hash % 4 !== 0) || // Siberia
+      (g >= -135 && g <= -60 && l >= 51 && l <= 61 && hash % 3 !== 0); // Canadian Boreal
+
+    if (inAmazon || inCentralAmerica || inCongo || inSeAsia || inTaiga) {
+      return TERRAIN_JUNGLE;
+    }
+
+    // Major deserts / arid zones (Sahara, Arabia, Gobi, Outback, Kalahari, SW USA)
+    const inSahara = g >= -17 && g <= 38 && l >= 15 && l <= 31.5;
+    const inArabia = g >= 36 && g <= 60 && l >= 13 && l <= 31;
+    const inOutback = g >= 115 && g <= 142 && l >= -31 && l <= -19;
+    const inKalahari = g >= 14 && g <= 26 && l >= -28 && l <= -18;
+    const inGobi = g >= 88 && g <= 114 && l >= 39 && l <= 46;
+    const inSwUsa = g >= -117 && g <= -102 && l >= 24 && l <= 36;
+
+    if (inSahara || inArabia || inOutback || inKalahari || inGobi || inSwUsa) {
+      return TERRAIN_DESERT;
+    }
+
+    return TERRAIN_PLAINS;
+  };
+
   for (let y = 0; y < MAP_H; y++) {
+    const lat = MAX_LAT - (y / MAP_H) * (MAX_LAT - MIN_LAT);
     for (let x = 0; x < MAP_W; x++) {
       const idx = y * MAP_W + x;
       const hash = ((x * 73856093) ^ (y * 19349663)) & 255;
       if (ownerGrid[idx] >= 0) {
-        // Subtle cartographic land grain
-        terrainShade[idx] = ((hash % 9) - 4);
+        const lon = (x / MAP_W) * 360 - 180;
+        const t = classifyTopography(lon, lat, hash);
+        terrainType[idx] = t;
+        if (t === TERRAIN_MOUNTAINS) {
+          // Ridged relief shading for mountains
+          terrainShade[idx] = ((x + y) % 3 === 0 ? 7 : -6);
+        } else if (t === TERRAIN_JUNGLE) {
+          terrainShade[idx] = ((hash % 7) - 5);
+        } else if (t === TERRAIN_DESERT) {
+          terrainShade[idx] = ((hash % 6) + 1);
+        } else {
+          terrainShade[idx] = ((hash % 9) - 4);
+        }
       } else {
+        terrainType[idx] = TERRAIN_OCEAN;
         // Crisp pixel-art water dither lines
         terrainShade[idx] = (x + y * 2) % 4 === 0 && hash < 90 ? 3 : 0;
       }
@@ -423,6 +507,7 @@ export function buildWorldMapData(): WorldMapData {
     ownerGrid,
     originalGrid,
     oceanBand,
+    terrainType,
     terrainShade,
     capitalX,
     capitalY,

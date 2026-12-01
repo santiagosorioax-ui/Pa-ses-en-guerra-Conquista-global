@@ -83,3 +83,71 @@ export interface AppliedMeetingResult {
   appliedEffects: string[];
   outcome: DiplomaticMeetingOutcome;
 }
+
+export type MultilateralCrisisType =
+  | 'nuclear_crisis'
+  | 'expansion_crisis'
+  | 'world_war'
+  | 'diplomatic_summit';
+
+export interface MultilateralParticipantSnapshot {
+  countryId: number;
+  name: string;
+  baseName: string;
+  iso2: string;
+  capital: string;
+  continent: string;
+  money: number;
+  army: number;
+  territoryKm2: number;
+  relationWithPlayer: number;
+  atWarWithPlayer: boolean;
+  alliedWithPlayer: boolean;
+  hasNukesRisk?: boolean;
+  annexedCount?: number;
+}
+
+export interface MultilateralMessage {
+  role: 'player' | 'leader';
+  speakerCountryId?: number;
+  speakerName: string;
+  speakerIso2?: string;
+  text: string;
+  timestamp: number;
+  sentiment?: DiplomaticReplySentiment;
+}
+
+export interface MultilateralSummitContext {
+  crisisType: MultilateralCrisisType;
+  crisisTitle: string;
+  crisisDescription: string;
+  instigatorCountryName?: string;
+  player: DiplomaticNationSnapshot;
+  participants: MultilateralParticipantSnapshot[]; // 2..3 AI leaders alongside player (3..4 nations total)
+  difficulty: 'normal' | 'hard';
+  dateLabel: string;
+  globalTension: number;
+  aliveCountryNames: string[];
+}
+
+export interface MultilateralResolutionOutcome {
+  headline: string;
+  summary: string;
+  tone: DiplomaticTone;
+  embargoTargetCountryName?: string; // Global trade embargo (-40% economy, cuts routes)
+  embargoMonths?: number; // 0..18
+  nuclearNonProliferationMonths?: number; // 0..24 (global nuclear launch freeze)
+  coalitionTargetCountryName?: string; // Coordinated military coalition war declaration
+  coalitionMemberNames?: string[]; // Participating countries joining war against target
+  relationDeltas: Array<{ countryName: string; delta: number }>;
+  aidToPlayerMoney?: number;
+  aidToPlayerSoldiers?: number;
+  globalPeaceBetween?: Array<{ a: string; b: string }>;
+  reasons: string[];
+}
+
+export interface AppliedMultilateralResult {
+  appliedEffects: string[];
+  outcome: MultilateralResolutionOutcome;
+}
+

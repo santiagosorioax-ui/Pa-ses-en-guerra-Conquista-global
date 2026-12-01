@@ -10,7 +10,6 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   auth,
   isAdminUser,
-  isOnlineTesterUser,
   loginWithGoogle,
   logoutFirebase,
 } from '../firebase';
@@ -122,7 +121,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const isAdmin = isAdminUser(user);
-  const canAccessOnline = isOnlineTesterUser(user);
+  const canAccessOnline = true;
 
   return (
     <FirebaseContext.Provider

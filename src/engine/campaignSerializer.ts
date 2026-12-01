@@ -7,6 +7,8 @@ import {
   N_COUNTRIES,
   formatFullDate,
   getCountryName,
+  recomputeTradeRoutes,
+  recordTimelapseSnapshot,
   stabilizeSimulationStats,
   type AiDoctrine,
   type ChronicleEntry,
@@ -15,6 +17,7 @@ import {
   type GameDifficulty,
   type HumanDiplomaticOffer,
   type HumanPlayerSlot,
+  type MilitaryDoctrine,
   type NavalInvasion,
   type NukeStrikeRecord,
   type PendingDiplomaticProposal,
@@ -62,6 +65,11 @@ export interface SerializedCountry {
   nukeCooldownDays?: number;
   lastNukeStrike?: NukeStrikeRecord | null;
   rebelUnrest?: number;
+  militaryDoctrine?: MilitaryDoctrine;
+  antiNukeSabotagedUntilDay?: number;
+  embargoUntilDay?: number;
+  emergencyStandSecondsLeft?: number;
+  emergencyStandCooldownSeconds?: number;
 }
 
 export interface SerializedCampaignData {
@@ -260,6 +268,11 @@ function serializeCountries(sim: SimulationState): SerializedCountry[] {
         }
       : {}),
     ...(c.rebelUnrest ? { rebelUnrest: Math.max(0, Math.min(100, Math.round(c.rebelUnrest))) } : {}),
+    ...(c.militaryDoctrine && c.militaryDoctrine !== 'none' ? { militaryDoctrine: c.militaryDoctrine } : {}),
+    ...(c.antiNukeSabotagedUntilDay ? { antiNukeSabotagedUntilDay: c.antiNukeSabotagedUntilDay } : {}),
+    ...(c.embargoUntilDay ? { embargoUntilDay: c.embargoUntilDay } : {}),
+    ...(c.emergencyStandSecondsLeft ? { emergencyStandSecondsLeft: c.emergencyStandSecondsLeft } : {}),
+    ...(c.emergencyStandCooldownSeconds ? { emergencyStandCooldownSeconds: c.emergencyStandCooldownSeconds } : {}),
   }));
 }
 
@@ -359,6 +372,11 @@ function hydrateCountries(
           ? { ...sc.lastNukeStrike }
           : null,
       rebelUnrest: typeof sc.rebelUnrest === 'number' ? Math.max(0, Math.min(100, sc.rebelUnrest)) : 0,
+      militaryDoctrine: sc.militaryDoctrine ?? 'none',
+      antiNukeSabotagedUntilDay: typeof sc.antiNukeSabotagedUntilDay === 'number' ? sc.antiNukeSabotagedUntilDay : 0,
+      embargoUntilDay: typeof sc.embargoUntilDay === 'number' ? sc.embargoUntilDay : 0,
+      emergencyStandSecondsLeft: typeof sc.emergencyStandSecondsLeft === 'number' ? Math.max(0, sc.emergencyStandSecondsLeft) : 0,
+      emergencyStandCooldownSeconds: typeof sc.emergencyStandCooldownSeconds === 'number' ? Math.max(0, sc.emergencyStandCooldownSeconds) : 0,
     };
   });
 }
@@ -552,9 +570,19 @@ export function restoreSimulationFromSnapshot(
     nextIdCounter: Number(raw.nextIdCounter),
     aiCursor: Number(raw.aiCursor),
     lastAiWarMonth: Number(raw.lastAiWarMonth),
+    tradeRoutes: [],
+    navalBlockades: [],
+    intelRevealedUntilDay: {},
+    espionageCooldownUntilDay: {},
+    nuclearNonProliferationUntilDay: 0,
+    pendingMultilateralCrisis: null,
+    triggeredCrisisKeys: [],
+    timelapseFrames: [],
   };
 
+  recomputeTradeRoutes(restored);
   stabilizeSimulationStats(restored);
+  recordTimelapseSnapshot(restored, 'Campaña reanudada', 'start');
   return restored;
 }
 
@@ -711,5 +739,13 @@ export function restoreRoomWorldState(
     nextIdCounter: Number(raw.nextIdCounter ?? 1),
     aiCursor: 0,
     lastAiWarMonth: 0,
+    tradeRoutes: [],
+    navalBlockades: [],
+    intelRevealedUntilDay: {},
+    espionageCooldownUntilDay: {},
+    nuclearNonProliferationUntilDay: 0,
+    pendingMultilateralCrisis: null,
+    triggeredCrisisKeys: [],
+    timelapseFrames: [],
   };
 }

@@ -250,6 +250,64 @@ export function WorldMapCanvas({
         ctx.stroke();
       }
 
+      // Draw Animated Maritime Trade Routes & Naval Blockades
+      const tradeDashOffset = -((Date.now() / 65) % 24);
+      if (sim.tradeRoutes && sim.tradeRoutes.length > 0) {
+        for (const tr of sim.tradeRoutes) {
+          const isPlayerRoute = tr.fromId === sim.playerId || tr.toId === sim.playerId;
+          const isSelectedRoute = tr.fromId === selectedId || tr.toId === selectedId;
+          if (!isPlayerRoute && !isSelectedRoute && cam.zoom < 1.15) continue;
+
+          const sx1 = offsetX + (tr.fromX + 0.5) * scale;
+          const sy1 = offsetY + (tr.fromY + 0.5) * scale;
+          const sx2 = offsetX + (tr.toX + 0.5) * scale;
+          const sy2 = offsetY + (tr.toY + 0.5) * scale;
+
+          // Subtle oceanic curve control point
+          const midX = (sx1 + sx2) * 0.5;
+          const midY = (sy1 + sy2) * 0.5 + Math.min(28, Math.hypot(sx2 - sx1, sy2 - sy1) * 0.14);
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(sx1, sy1);
+          ctx.quadraticCurveTo(midX, midY, sx2, sy2);
+
+          if (tr.blocked) {
+            ctx.strokeStyle = isPlayerRoute || isSelectedRoute
+              ? 'rgba(239, 68, 68, 0.85)'
+              : 'rgba(239, 68, 68, 0.45)';
+            ctx.lineWidth = isPlayerRoute || isSelectedRoute ? 2 : 1.25;
+            ctx.setLineDash([4, 6]);
+          } else {
+            ctx.strokeStyle = isPlayerRoute
+              ? 'rgba(52, 211, 153, 0.85)'
+              : isSelectedRoute
+                ? 'rgba(56, 189, 248, 0.78)'
+                : 'rgba(45, 212, 191, 0.42)';
+            ctx.lineWidth = isPlayerRoute || isSelectedRoute ? 2 : 1.25;
+            ctx.setLineDash([6, 6]);
+            ctx.lineDashOffset = tradeDashOffset;
+          }
+          ctx.stroke();
+
+          // Blockade X indicator at midpoint when cut
+          if (tr.blocked && (isPlayerRoute || isSelectedRoute || cam.zoom >= 1.5)) {
+            const bx = (sx1 + 2 * midX + sx2) * 0.25;
+            const by = (sy1 + 2 * midY + sy2) * 0.25;
+            ctx.setLineDash([]);
+            ctx.strokeStyle = '#EF4444';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(bx - 4, by - 4);
+            ctx.lineTo(bx + 4, by + 4);
+            ctx.moveTo(bx + 4, by - 4);
+            ctx.lineTo(bx - 4, by + 4);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
       // Draw Naval Invasions
       for (const inv of sim.invasions) {
         const sx1 = offsetX + (inv.fromX + 0.5) * scale;
@@ -393,6 +451,8 @@ export function WorldMapCanvas({
           placingAntiNukeRef.current ||
           launchingNukeRef.current;
 
+        const isSabotaged = (c.antiNukeSabotagedUntilDay ?? 0) > sim.totalDays;
+
         for (const an of c.antiNukes) {
           if (sim.ownerGrid[an.y * MAP_W + an.x] !== c.id) continue;
           const ax = offsetX + (an.x + 0.5) * scale;
@@ -406,38 +466,46 @@ export function WorldMapCanvas({
             ctx.save();
             ctx.beginPath();
             ctx.arc(ax, ay, rPx, 0, Math.PI * 2);
-            ctx.fillStyle = isPlayer
-              ? 'rgba(6, 182, 212, 0.11)'
-              : 'rgba(56, 189, 248, 0.09)';
+            ctx.fillStyle = isSabotaged
+              ? 'rgba(239, 68, 68, 0.12)'
+              : isPlayer
+                ? 'rgba(6, 182, 212, 0.11)'
+                : 'rgba(56, 189, 248, 0.09)';
             ctx.fill();
-            ctx.setLineDash([6, 4]);
+            ctx.setLineDash(isSabotaged ? [3, 5] : [6, 4]);
             ctx.lineWidth = 1.5;
-            ctx.strokeStyle = isPlayer
-              ? 'rgba(34, 211, 238, 0.85)'
-              : 'rgba(125, 211, 252, 0.65)';
+            ctx.strokeStyle = isSabotaged
+              ? 'rgba(248, 113, 113, 0.85)'
+              : isPlayer
+                ? 'rgba(34, 211, 238, 0.85)'
+                : 'rgba(125, 211, 252, 0.65)';
             ctx.stroke();
 
-            // Subtle rotating radar sweep beam inside the dome
-            ctx.setLineDash([]);
-            ctx.beginPath();
-            ctx.moveTo(ax, ay);
-            ctx.lineTo(
-              ax + Math.cos(radarSweepAngle) * rPx,
-              ay + Math.sin(radarSweepAngle) * rPx
-            );
-            ctx.lineWidth = 1.2;
-            ctx.strokeStyle = isPlayer
-              ? 'rgba(103, 232, 249, 0.55)'
-              : 'rgba(125, 211, 252, 0.38)';
-            ctx.stroke();
+            if (!isSabotaged) {
+              // Subtle rotating radar sweep beam inside the dome
+              ctx.setLineDash([]);
+              ctx.beginPath();
+              ctx.moveTo(ax, ay);
+              ctx.lineTo(
+                ax + Math.cos(radarSweepAngle) * rPx,
+                ay + Math.sin(radarSweepAngle) * rPx
+              );
+              ctx.lineWidth = 1.2;
+              ctx.strokeStyle = isPlayer
+                ? 'rgba(103, 232, 249, 0.55)'
+                : 'rgba(125, 211, 252, 0.38)';
+              ctx.stroke();
+            }
 
             // Inner reference ring
             ctx.beginPath();
             ctx.arc(ax, ay, rPx * 0.5, 0, Math.PI * 2);
             ctx.lineWidth = 0.85;
-            ctx.strokeStyle = isPlayer
-              ? 'rgba(34, 211, 238, 0.32)'
-              : 'rgba(125, 211, 252, 0.24)';
+            ctx.strokeStyle = isSabotaged
+              ? 'rgba(248, 113, 113, 0.38)'
+              : isPlayer
+                ? 'rgba(34, 211, 238, 0.32)'
+                : 'rgba(125, 211, 252, 0.24)';
             ctx.stroke();
             ctx.restore();
           }
@@ -449,7 +517,7 @@ export function WorldMapCanvas({
           ctx.rotate(Math.PI / 4);
           ctx.fillStyle = '#07101D';
           ctx.fillRect(-sz / 2 - 1, -sz / 2 - 1, sz + 2, sz + 2);
-          ctx.fillStyle = isPlayer ? '#22D3EE' : '#38BDF8';
+          ctx.fillStyle = isSabotaged ? '#EF4444' : isPlayer ? '#22D3EE' : '#38BDF8';
           ctx.fillRect(-sz / 2, -sz / 2, sz, sz);
           ctx.restore();
         }

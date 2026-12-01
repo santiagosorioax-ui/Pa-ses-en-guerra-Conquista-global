@@ -16,14 +16,28 @@ import {
 import {
   MAP_H,
   MAP_W,
+  TERRAIN_DESERT,
+  TERRAIN_JUNGLE,
+  TERRAIN_MOUNTAINS,
+  TERRAIN_PLAINS,
   TOTAL_PIXELS,
   buildWorldMapData,
   type WorldMapData,
 } from './mapRasterizer';
+import {
+  MAX_TIMELAPSE_FRAMES,
+  downsampleOwnerGrid,
+  type TimelapseEmpireStat,
+  type TimelapseFrame,
+} from './timelapseStore';
 import { soundEngine } from './soundEngine';
 import type {
   AppliedMeetingResult,
+  AppliedMultilateralResult,
   DiplomaticMeetingOutcome,
+  MultilateralCrisisType,
+  MultilateralParticipantSnapshot,
+  MultilateralResolutionOutcome,
 } from '../types/diplomacy';
 
 export const MIN_MEETING_RELATION = 20;
@@ -33,8 +47,74 @@ export const N_COUNTRIES = COUNTRIES_195.length; // 195
 export const TREATY_WAR = 1;
 export const TREATY_ALLIANCE = 2;
 
-export type MapMode = 'political' | 'diplomatic';
+export type MapMode = 'political' | 'diplomatic' | 'terrain';
 export type AiDoctrine = 'expansionist' | 'diplomatic';
+export type MilitaryDoctrine = 'none' | 'blitzkrieg' | 'fortress' | 'naval_hegemony';
+export type EspionageOpType = 'intel' | 'fund_rebels' | 'sabotage_antinuke';
+
+export interface MilitaryDoctrineInfo {
+  id: Exclude<MilitaryDoctrine, 'none'>;
+  name: string;
+  tagline: string;
+  bonuses: string[];
+  accent: 'amber' | 'emerald' | 'sky';
+}
+
+export const MILITARY_DOCTRINES: MilitaryDoctrineInfo[] = [
+  {
+    id: 'blitzkrieg',
+    name: 'Guerra Relámpago',
+    tagline: 'Rupturas veloces en llanuras y asaltos blindados desde cuarteles.',
+    bonuses: [
+      '+35% velocidad de conquista en llanuras y cerca de Cuarteles',
+      '+12% potencia ofensiva en batallas fronterizas',
+      '-20% resistencia enemiga en desiertos y planicies',
+    ],
+    accent: 'amber',
+  },
+  {
+    id: 'fortress',
+    name: 'Fortaleza Inexpugnable',
+    tagline: 'Defensa total aprovechando montañas, selvas y líneas fortificadas.',
+    bonuses: [
+      '+20% defensa nacional permanente',
+      '+35% resistencia extra en montañas, selvas y zonas fortificadas',
+      '-25% bajas propias en combates fronterizos',
+    ],
+    accent: 'emerald',
+  },
+  {
+    id: 'naval_hegemony',
+    name: 'Hegemonía Naval',
+    tagline: 'Dominio marítimo, rutas comerciales lucrativas y bloqueos asfixiantes.',
+    bonuses: [
+      '+22% ingresos por ruta comercial marítima (máx. +88%)',
+      '-35% costo al construir Puertos Navales',
+      '+40% velocidad de desembarcos anfibios y bloqueo naval automático',
+    ],
+    accent: 'sky',
+  },
+];
+
+export interface MaritimeTradeRoute {
+  fromId: number;
+  toId: number;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  blocked: boolean;
+  blockedById?: number;
+}
+
+export interface PendingMultilateralCrisis {
+  id: number;
+  type: MultilateralCrisisType;
+  title: string;
+  description: string;
+  instigatorId: number;
+  participantIds: number[]; // 2..3 AI leaders invited alongside player
+}
 
 export interface PortCoord {
   x: number;
@@ -107,6 +187,11 @@ export interface CountryState {
   nukeCooldownDays: number;
   lastNukeStrike: NukeStrikeRecord | null;
   rebelUnrest: number; // 0..100 acumulado mientras está anexado
+  militaryDoctrine?: MilitaryDoctrine;
+  antiNukeSabotagedUntilDay?: number;
+  embargoUntilDay?: number;
+  emergencyStandSecondsLeft?: number;
+  emergencyStandCooldownSeconds?: number;
 }
 
 export interface BattleParticle {
@@ -212,6 +297,14 @@ export interface SimulationState {
   nextIdCounter: number;
   aiCursor: number;
   lastAiWarMonth: number;
+  tradeRoutes: MaritimeTradeRoute[];
+  navalBlockades: Array<{ attackerId: number; targetId: number }>;
+  intelRevealedUntilDay: Record<number, number>;
+  espionageCooldownUntilDay: Record<number, number>;
+  nuclearNonProliferationUntilDay: number;
+  pendingMultilateralCrisis: PendingMultilateralCrisis | null;
+  triggeredCrisisKeys: string[];
+  timelapseFrames: TimelapseFrame[];
   adminInfiniteMoney?: boolean;
   adminInfiniteArmy?: boolean;
   adminNoNukeCooldown?: boolean;
@@ -392,7 +485,12 @@ export function getCityCost(c: CountryState, difficulty: GameDifficulty = 'norma
 }
 
 export function getCountryDefensePct(c: CountryState): number {
-  return Math.min(140, c.defenses.length * DEFENSE_BONUS_PCT + (c.focusDefenseBonus ?? 0));
+  const doctrineBonus = c.militaryDoctrine === 'fortress' ? 20 : 0;
+  return Math.min(160, c.defenses.length * DEFENSE_BONUS_PCT + (c.focusDefenseBonus ?? 0) + doctrineBonus);
+}
+
+export function getPortCost(c: CountryState): number {
+  return c.militaryDoctrine === 'naval_hegemony' ? Math.round(PORT_COST * 0.65) : PORT_COST;
 }
 
 export function isPixelProtectedByDefense(c: CountryState, px: number, py: number): boolean {
@@ -404,6 +502,74 @@ export function isPixelProtectedByDefense(c: CountryState, px: number, py: numbe
     }
   }
   return false;
+}
+
+export function isPixelNearBarracks(c: CountryState, px: number, py: number): boolean {
+  for (const b of c.barracks) {
+    const dx = px - b.x;
+    const dy = py - b.y;
+    if (dx * dx + dy * dy <= b.radius * b.radius) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getTerrainName(terrainCode: number): string {
+  if (terrainCode === TERRAIN_MOUNTAINS) return 'Montañas';
+  if (terrainCode === TERRAIN_JUNGLE) return 'Selva / Bosque';
+  if (terrainCode === TERRAIN_DESERT) return 'Desierto';
+  return 'Llanuras';
+}
+
+export function getCountryDominantTerrain(sim: SimulationState, countryId: number): {
+  code: number;
+  label: string;
+  mountainsPct: number;
+  junglePct: number;
+  plainsPct: number;
+  desertPct: number;
+} {
+  const c = sim.countries[countryId];
+  if (!c || !c.alive) {
+    return { code: TERRAIN_PLAINS, label: 'Llanuras', mountainsPct: 0, junglePct: 0, plainsPct: 100, desertPct: 0 };
+  }
+  const counts = [0, 0, 0, 0, 0];
+  let total = 0;
+  const { ownerGrid, mapData } = sim;
+  const { terrainType } = mapData;
+  const stepY = Math.max(1, Math.floor((c.bboxMaxY - c.bboxMinY) / 36));
+  const stepX = Math.max(1, Math.floor((c.bboxMaxX - c.bboxMinX) / 48));
+  for (let y = c.bboxMinY; y <= c.bboxMaxY; y += stepY) {
+    const row = y * MAP_W;
+    for (let x = c.bboxMinX; x <= c.bboxMaxX; x += stepX) {
+      if (ownerGrid[row + x] === countryId) {
+        const t = terrainType[row + x] || TERRAIN_PLAINS;
+        counts[t]++;
+        total++;
+      }
+    }
+  }
+  if (total === 0) {
+    const capT = terrainType[c.capitalY * MAP_W + c.capitalX] || TERRAIN_PLAINS;
+    return { code: capT, label: getTerrainName(capT), mountainsPct: capT === 2 ? 100 : 0, junglePct: capT === 3 ? 100 : 0, plainsPct: capT === 1 ? 100 : 0, desertPct: capT === 4 ? 100 : 0 };
+  }
+  let bestCode = TERRAIN_PLAINS;
+  let bestCount = counts[TERRAIN_PLAINS];
+  for (const code of [TERRAIN_MOUNTAINS, TERRAIN_JUNGLE, TERRAIN_DESERT]) {
+    if (counts[code] > bestCount) {
+      bestCount = counts[code];
+      bestCode = code;
+    }
+  }
+  return {
+    code: bestCode,
+    label: getTerrainName(bestCode),
+    plainsPct: Math.round((counts[TERRAIN_PLAINS] / total) * 100),
+    mountainsPct: Math.round((counts[TERRAIN_MOUNTAINS] / total) * 100),
+    junglePct: Math.round((counts[TERRAIN_JUNGLE] / total) * 100),
+    desertPct: Math.round((counts[TERRAIN_DESERT] / total) * 100),
+  };
 }
 
 export function formatDate(month: number, year: number): string {
@@ -686,6 +852,9 @@ export function createSimulation(
       nukeCooldownDays: 0,
       lastNukeStrike: null,
       rebelUnrest: 0,
+      militaryDoctrine: 'none',
+      antiNukeSabotagedUntilDay: 0,
+      embargoUntilDay: 0,
     };
   });
 
@@ -832,6 +1001,14 @@ export function createSimulation(
     nextIdCounter: 1,
     aiCursor: 0,
     lastAiWarMonth: -1,
+    tradeRoutes: [],
+    navalBlockades: [],
+    intelRevealedUntilDay: {},
+    espionageCooldownUntilDay: {},
+    nuclearNonProliferationUntilDay: 0,
+    pendingMultilateralCrisis: null,
+    triggeredCrisisKeys: [],
+    timelapseFrames: [],
   };
 
   // Seed a few initial realistic alliances only in Normal Mode
@@ -852,7 +1029,7 @@ export function createSimulation(
     seedAlliance('SA', 'AE', 15);
   }
 
-  // Give major maritime powers 1 starting port so naval warfare can happen organically
+  // Give major maritime powers 1 starting port so naval trade routes & warfare can happen organically
   for (const iso of ['US', 'GB', 'FR', 'ES', 'JP', 'CN', 'BR', 'AU']) {
     const cid = iso2ToId.get(iso);
     if (cid !== undefined) {
@@ -863,6 +1040,7 @@ export function createSimulation(
     }
   }
 
+  recomputeTradeRoutes(sim);
   updateAllEconomies(sim, false);
   const p = countries[playerId];
   sim.playerHistory.push({
@@ -884,6 +1062,7 @@ export function createSimulation(
         : `Campaña iniciada al mando de ${getCountryName(countries[playerId])}.`,
     playerId
   );
+  recordTimelapseSnapshot(sim, `Inicio de la campaña (${getCountryName(p)})`, 'start');
 
   return sim;
 }
@@ -1936,7 +2115,8 @@ export function buildPort(
   towardCountryId?: number
 ): string | null {
   const c = sim.countries[countryId];
-  if (c.money < PORT_COST) return `Necesitas $${PORT_COST} de dinero.`;
+  const portCost = getPortCost(c);
+  if (c.money < portCost) return `Necesitas $${portCost} de dinero.`;
 
   const candidates = getCoastalCandidates(sim, countryId);
   if (candidates.length === 0) {
@@ -1971,8 +2151,10 @@ export function buildPort(
     chosen = pool[Math.floor(pool.length / 2)];
   }
 
-  c.money -= PORT_COST;
+  c.money -= portCost;
   c.ports.push(chosen);
+  recomputeTradeRoutes(sim);
+  updateAllEconomies(sim, false);
   if (countryId === sim.playerId) soundEngine.playBuildStructure('port');
   return null;
 }
@@ -2222,6 +2404,16 @@ export function launchNukeAt(
   if (x < 0 || x >= MAP_W || y < 0 || y >= MAP_H) {
     return { ok: false, message: 'Objetivo fuera del mapa.' };
   }
+  if (
+    (sim.nuclearNonProliferationUntilDay ?? 0) > sim.totalDays &&
+    !(attackerId === sim.playerId && sim.adminNoNukeCooldown)
+  ) {
+    const remDays = (sim.nuclearNonProliferationUntilDay ?? 0) - sim.totalDays;
+    return {
+      ok: false,
+      message: `Tratado de No Proliferación Nuclear vigente (${remDays} días restantes).`,
+    };
+  }
   if ((att.nukeCooldownDays ?? 0) > 0) {
     return {
       ok: false,
@@ -2281,6 +2473,7 @@ export function launchNukeAt(
   let interceptor: { defenderId: number; station: DefenseCoord; distSq: number } | null = null;
   for (const other of sim.countries) {
     if (!other.alive || other.id === attackerId || other.antiNukes.length === 0) continue;
+    if ((other.antiNukeSabotagedUntilDay ?? 0) > sim.totalDays) continue; // Sabotaged by espionage!
     if (hasTreaty(sim, attackerId, other.id, TREATY_ALLIANCE)) continue;
     for (const an of other.antiNukes) {
       // Only operational if the defender still controls the station tile
@@ -2489,6 +2682,12 @@ export function launchNukeAt(
     `¡ATAQUE NUCLEAR! ${getCountryName(att)} detonó una bomba nuclear sobre ${primaryNames}${capSuffix}: -${totalArmyDestroyed.toLocaleString('es-ES')} soldados y ${totalDefensesDestroyed} defensas destruidas.`,
     attackerId
   );
+  recordTimelapseSnapshot(
+    sim,
+    `Ataque nuclear de ${getCountryName(att)} sobre ${primaryNames}`,
+    'nuke'
+  );
+  maybeTriggerMultilateralCrisis(sim, 'nuclear_crisis', attackerId);
 
   if (attackerId === sim.playerId || hitCounts.has(sim.playerId)) {
     soundEngine.playNuclearExplosion();
@@ -2905,7 +3104,7 @@ function updateAllEconomies(sim: SimulationState, applyMonthlyGrowth: boolean) {
         const monthlyArmyGrowth = Math.max(1, Math.round(baseGrowth * headroom));
         c.army = Math.min(armyCap, c.army + monthlyArmyGrowth);
       } else if (c.army > armyCap) {
-        if (!(c.id === sim.playerId && sim.adminInfiniteArmy)) {
+        if (!(c.id === sim.playerId && sim.adminInfiniteArmy) && !(c.emergencyStandSecondsLeft && c.emergencyStandSecondsLeft > 0)) {
           const excess = c.army - armyCap;
           c.army = Math.max(armyCap, Math.round(c.army - Math.max(5, excess * 0.15)));
         }
@@ -2924,12 +3123,23 @@ function updateAllEconomies(sim: SimulationState, applyMonthlyGrowth: boolean) {
       }
     }
 
+    // Último Bastión activo: detiene por completo los ingresos por segundo mientras dura el efecto (15s)
+    if ((c.emergencyStandSecondsLeft ?? 0) > 0) {
+      c.netIncome = 0;
+      continue;
+    }
+
     const baseTerritoryIncome = Math.max(
       sim.difficulty === 'hard' ? 12 : 3,
       Math.round(Math.sqrt(Math.max(1, c.pixels)) * (sim.difficulty === 'hard' ? 1.5 : 0.45))
     );
     const minesIncome = c.goldMines * mineIncome;
     const citiesIncome = c.cities * cityIncome;
+    // Maritime Trade Routes multiplier on Cities & Gold Mines (+15% per active route, +22% with Naval Hegemony)
+    const tradeInfo = getTradeRouteSummary(sim, c.id);
+    const tradeMultiplier = 1 + tradeInfo.bonusPct / 100;
+    const embargoMultiplier = (c.embargoUntilDay ?? 0) > sim.totalDays ? 0.6 : 1.0;
+    const boostedIndustryIncome = Math.round((minesIncome + citiesIncome) * tradeMultiplier * embargoMultiplier);
     const cappedBonus = Math.min(MAX_MONTHLY_INCOME_BONUS, Math.max(0, c.monthlyIncomeBonus));
     const focusBonus = Math.min(20, Math.max(0, c.focusIncomeBonus ?? 0));
 
@@ -2937,7 +3147,7 @@ function updateAllEconomies(sim: SimulationState, applyMonthlyGrowth: boolean) {
     const excessArmy =
       c.id === sim.playerId && sim.adminInfiniteArmy ? 0 : Math.max(0, c.army - armyCap);
     const armyUpkeep = Math.round(normalArmy * 0.004 + excessArmy * 0.015);
-    const rawNet = baseTerritoryIncome + minesIncome + citiesIncome + cappedBonus + focusBonus - armyUpkeep;
+    const rawNet = baseTerritoryIncome + boostedIndustryIncome + cappedBonus + focusBonus - armyUpkeep;
 
     c.netIncome = excessArmy > 0 ? Math.max(-25, rawNet) : Math.max(2, rawNet);
   }
@@ -2954,17 +3164,28 @@ export function stepSimulationSecond(sim: SimulationState) {
   }
   updateAllEconomies(sim, false);
   const isHard = sim.difficulty === 'hard';
+  let anyEmergencyEnded = false;
   for (const c of sim.countries) {
     if (!c.alive) continue;
     const isAdminPlayer = c.id === sim.playerId;
+    const inEmergencyStand = (c.emergencyStandSecondsLeft ?? 0) > 0;
+    if ((c.emergencyStandCooldownSeconds ?? 0) > 0) {
+      c.emergencyStandCooldownSeconds = Math.max(0, (c.emergencyStandCooldownSeconds ?? 0) - 1);
+    }
     if (isAdminPlayer && sim.adminInfiniteMoney) {
       c.money = Math.max(c.money, 999_999_999);
-    } else {
+    } else if (!inEmergencyStand) {
       const moneyCap = getMoneyCap(c, sim.difficulty);
       if (isAdminPlayer && c.money > moneyCap) {
         c.money = Math.max(0, Math.round(c.money + c.netIncome));
       } else {
         c.money = Math.max(0, Math.min(moneyCap, Math.round(c.money + c.netIncome)));
+      }
+    }
+    if (inEmergencyStand) {
+      c.emergencyStandSecondsLeft = Math.max(0, (c.emergencyStandSecondsLeft ?? 0) - 1);
+      if (c.emergencyStandSecondsLeft === 0) {
+        anyEmergencyEnded = true;
       }
     }
     if (isAdminPlayer && sim.adminInfiniteArmy) {
@@ -2981,6 +3202,9 @@ export function stepSimulationSecond(sim: SimulationState) {
         c.army = Math.min(armyCap, c.army + gain);
       }
     }
+  }
+  if (anyEmergencyEnded) {
+    updateAllEconomies(sim, false);
   }
   if (sim.countries[sim.playerId]?.alive && sim.countries[sim.playerId].netIncome > 0) {
     soundEngine.playMoneyEarned(true);
@@ -3088,10 +3312,13 @@ function processFrontlineBattles(sim: SimulationState) {
 
   const { ownerGrid } = sim;
 
-  // 1. Advance Naval Landings (faster pace)
+  // 1. Advance Naval Landings (faster with Hegemonía Naval doctrine and 2x with Emergency Stand)
   for (let i = sim.invasions.length - 1; i >= 0; i--) {
     const inv = sim.invasions[i];
-    inv.progress += 45;
+    const attCountry = sim.countries[inv.attackerId];
+    const attDoc = attCountry?.militaryDoctrine;
+    const baseStep = attDoc === 'naval_hegemony' ? 63 : 45;
+    inv.progress += (attCountry?.emergencyStandSecondsLeft ?? 0) > 0 ? baseStep * 2 : baseStep;
     if (inv.progress >= 100) {
       const att = sim.countries[inv.attackerId];
       const def = sim.countries[inv.defenderId];
@@ -3239,14 +3466,29 @@ function processFrontlineBattles(sim: SimulationState) {
     const isHard = sim.difficulty === 'hard';
     const hardBonusA = isHard && aId !== sim.playerId && bId === sim.playerId ? 1.18 : 1.0;
     const hardBonusB = isHard && bId !== sim.playerId && aId === sim.playerId ? 1.18 : 1.0;
-    const effA = a.army * (1 + getCountryDefensePct(a) * 0.004) * hardBonusA;
-    const effB = b.army * (1 + getCountryDefensePct(b) * 0.004) * hardBonusB;
+    const intelBonusA =
+      aId === sim.playerId && (sim.intelRevealedUntilDay?.[bId] ?? 0) > sim.totalDays ? 1.1 : 1.0;
+    const intelBonusB =
+      bId === sim.playerId && (sim.intelRevealedUntilDay?.[aId] ?? 0) > sim.totalDays ? 1.1 : 1.0;
+    const blitzBonusA = a.militaryDoctrine === 'blitzkrieg' ? 1.12 : 1.0;
+    const blitzBonusB = b.militaryDoctrine === 'blitzkrieg' ? 1.12 : 1.0;
+    const effA = a.army * (1 + getCountryDefensePct(a) * 0.004) * hardBonusA * intelBonusA * blitzBonusA;
+    const effB = b.army * (1 + getCountryDefensePct(b) * 0.004) * hardBonusB * intelBonusB * blitzBonusB;
     const powA = Math.pow(Math.max(1, effA), 1.25);
     const powB = Math.pow(Math.max(1, effB), 1.25);
     const probA = powA / Math.max(1, powA + powB);
-    const skirmishes = Math.max(8, Math.min(72, Math.ceil(pairs.length / 6)));
+    const baseSkirmishes = Math.max(8, Math.min(72, Math.ceil(pairs.length / 6)));
+    const skirmishes =
+      a.militaryDoctrine === 'blitzkrieg' || b.militaryDoctrine === 'blitzkrieg'
+        ? Math.min(84, Math.round(baseSkirmishes * 1.15))
+        : baseSkirmishes;
+    const aEmergency = (a.emergencyStandSecondsLeft ?? 0) > 0;
+    const bEmergency = (b.emergencyStandSecondsLeft ?? 0) > 0;
+    // Último Bastión duplica la velocidad de ataque (2x) exclusivamente para el país con el efecto activo
+    const totalSkirmishPasses = aEmergency || bEmergency ? skirmishes * 2 : skirmishes;
+    const terrainGrid = sim.mapData.terrainType;
 
-    for (let s = 0; s < skirmishes; s++) {
+    for (let s = 0; s < totalSkirmishPasses; s++) {
       const pairIdx = Math.floor(Math.random() * (pairs.length / 2)) * 2;
       const idx1 = pairs[pairIdx];
       const idx2 = pairs[pairIdx + 1];
@@ -3258,16 +3500,47 @@ function processFrontlineBattles(sim: SimulationState) {
       const winnerId = aWins ? aId : bId;
       const loserId = aWins ? bId : aId;
 
+      if (s >= skirmishes) {
+        const winnerHasEmergency = winnerId === aId ? aEmergency : bEmergency;
+        if (!winnerHasEmergency) continue;
+      }
+
       const targetPixel = owner1 === loserId ? idx1 : owner2 === loserId ? idx2 : -1;
       if (targetPixel >= 0) {
         const px = targetPixel % MAP_W;
         const py = Math.floor(targetPixel / MAP_W);
         const loser = sim.countries[loserId];
         const winner = sim.countries[winnerId];
+        const tt = terrainGrid[targetPixel];
+
+        // Topographic terrain + doctrine modifiers
+        const nearWinnerBarracks = isPixelNearBarracks(winner, px, py);
+        let terrainResist = 0;
+        if (tt === TERRAIN_MOUNTAINS) {
+          terrainResist = loser.militaryDoctrine === 'fortress' ? 0.52 : 0.36;
+        } else if (tt === TERRAIN_JUNGLE) {
+          terrainResist = loser.militaryDoctrine === 'fortress' ? 0.36 : 0.24;
+        } else if (tt === TERRAIN_DESERT) {
+          terrainResist = winner.militaryDoctrine === 'blitzkrieg' ? 0.04 : 0.12;
+        } else if (tt === TERRAIN_PLAINS) {
+          // Llanuras favorecen avances relámpago desde Cuarteles Militares
+          terrainResist = 0;
+        }
+        if (nearWinnerBarracks && tt === TERRAIN_PLAINS) {
+          terrainResist = Math.max(0, terrainResist - 0.12);
+        }
+        if (terrainResist > 0 && Math.random() < terrainResist) {
+          continue;
+        }
 
         // Zona protegida por una defensa dentro de su radio (desactivada si fue irradiada por una bomba nuclear)
         if (!isPixelIrradiated(sim, px, py) && isPixelProtectedByDefense(loser, px, py)) {
-          const blockChance = Math.min(0.82, 0.58 + getCountryDefensePct(loser) * 0.002);
+          const terrainDefBonus = tt === TERRAIN_MOUNTAINS ? 0.12 : tt === TERRAIN_JUNGLE ? 0.07 : 0;
+          const fortressBonus = loser.militaryDoctrine === 'fortress' ? 0.1 : 0;
+          const blockChance = Math.min(
+            0.88,
+            0.58 + getCountryDefensePct(loser) * 0.002 + terrainDefBonus + fortressBonus
+          );
           if (Math.random() < blockChance) {
             if (sim.particles.length < 180) {
               sim.particles.push({
@@ -3294,6 +3567,35 @@ function processFrontlineBattles(sim: SimulationState) {
         if (py < winner.bboxMinY) winner.bboxMinY = py;
         if (py > winner.bboxMaxY) winner.bboxMaxY = py;
         sim.dirtyPixels = true;
+
+        // Blitzkrieg / Barracks bonus breakthrough pixel on open plains
+        if (
+          tt === TERRAIN_PLAINS &&
+          (winner.militaryDoctrine === 'blitzkrieg' || nearWinnerBarracks) &&
+          Math.random() < (winner.militaryDoctrine === 'blitzkrieg' ? 0.34 : 0.18)
+        ) {
+          const adjOffsets = [-1, 1, -MAP_W, MAP_W];
+          const off = adjOffsets[Math.floor(Math.random() * 4)];
+          const bonusIdx = targetPixel + off;
+          if (
+            bonusIdx >= 0 &&
+            bonusIdx < TOTAL_PIXELS &&
+            ownerGrid[bonusIdx] === loserId &&
+            terrainGrid[bonusIdx] === TERRAIN_PLAINS
+          ) {
+            const bpx = bonusIdx % MAP_W;
+            const bpy = Math.floor(bonusIdx / MAP_W);
+            if (!isPixelProtectedByDefense(loser, bpx, bpy)) {
+              ownerGrid[bonusIdx] = winnerId;
+              winner.pixels++;
+              loser.pixels--;
+              if (bpx < winner.bboxMinX) winner.bboxMinX = bpx;
+              if (bpx > winner.bboxMaxX) winner.bboxMaxX = bpx;
+              if (bpy < winner.bboxMinY) winner.bboxMinY = bpy;
+              if (bpy > winner.bboxMaxY) winner.bboxMaxY = bpy;
+            }
+          }
+        }
 
         // Clean any destroyed port, defense, anti-nuke, or barracks on captured pixel
         loser.ports = loser.ports.filter((p) => p.x !== px || p.y !== py);
@@ -3328,13 +3630,15 @@ function processFrontlineBattles(sim: SimulationState) {
     const frontForce = Math.min(a.army, b.army);
     const intensity = Math.min(1, skirmishes / 48);
     const baseCasualties = Math.max(4, Math.round(frontForce * (0.004 + intensity * 0.01)));
+    const fortressCasA = a.militaryDoctrine === 'fortress' ? 0.75 : 1.0;
+    const fortressCasB = b.militaryDoctrine === 'fortress' ? 0.75 : 1.0;
     const lossA = Math.min(
       Math.round(a.army * 0.035),
-      Math.max(3, Math.round(baseCasualties * (1.25 - probA)))
+      Math.max(3, Math.round(baseCasualties * (1.25 - probA) * fortressCasA))
     );
     const lossB = Math.min(
       Math.round(b.army * 0.035),
-      Math.max(3, Math.round(baseCasualties * (0.25 + probA)))
+      Math.max(3, Math.round(baseCasualties * (0.25 + probA) * fortressCasB))
     );
     a.army = Math.max(10, Math.round(a.army - lossA));
     b.army = Math.max(10, Math.round(b.army - lossB));
@@ -3428,8 +3732,22 @@ function processFrontlineBattles(sim: SimulationState) {
       soundEngine.playAnnexation(false);
     }
 
+    // Record timelapse milestone on significant annexations & check expansion crisis (>= 15 annexed countries)
+    if (winner === sim.playerId || loser === sim.playerId || l.initialPixels >= 120) {
+      recordTimelapseSnapshot(
+        sim,
+        `${getCountryName(w)} anexa a ${getCountryName(l)}`,
+        'annex'
+      );
+    }
+    const annexedByWinner = sim.countries.filter((c) => !c.alive && c.annexedById === winner).length;
+    if (annexedByWinner >= 15) {
+      maybeTriggerMultilateralCrisis(sim, 'expansion_crisis', winner);
+    }
+
     if (!sim.isMultiplayer && loser === sim.playerId && !sim.sandboxAfterVictory) {
       sim.outcome = 'defeat';
+      recordTimelapseSnapshot(sim, `Caída de ${getCountryName(l)}`, 'defeat');
     }
   }
 
@@ -3446,6 +3764,11 @@ function processFrontlineBattles(sim: SimulationState) {
       if (aliveCount === 1 && lastAliveId >= 0) {
         sim.outcome = 'victory';
         sim.winnerCountryId = lastAliveId;
+        recordTimelapseSnapshot(
+          sim,
+          `Victoria total de ${getCountryName(sim.countries[lastAliveId])}`,
+          'victory'
+        );
       }
     } else {
       const player = sim.countries[sim.playerId];
@@ -3454,6 +3777,11 @@ function processFrontlineBattles(sim: SimulationState) {
       if (totalLand > 0 && player.pixels / totalLand >= 0.35) {
         sim.outcome = 'victory';
         sim.winnerCountryId = sim.playerId;
+        recordTimelapseSnapshot(
+          sim,
+          `Victoria imperial de ${getCountryName(player)}`,
+          'victory'
+        );
       }
     }
   }
@@ -4010,6 +4338,11 @@ export function stepSimulationDay(sim: SimulationState) {
 
   if (sim.totalDays % 10 === 0) {
     processAbsorbedCountryRebellions(sim);
+    recomputeTradeRoutes(sim);
+  }
+
+  if (sim.totalDays % 60 === 0) {
+    recordTimelapseSnapshot(sim);
   }
 
   if (sim.totalDays >= sim.nextEventDay) {
@@ -4035,6 +4368,7 @@ export function stepSimulationDay(sim: SimulationState) {
     }
 
     sim.globalStability += (72 - sim.globalStability) * 0.03;
+    recomputeTradeRoutes(sim);
     updateAllEconomies(sim, true);
   }
 }
@@ -4958,4 +5292,746 @@ export function adminPacifyAllRebellions(sim: SimulationState): string {
     ? `Rebeldía reducida a 0% en ${calmed} territorios anexados.`
     : 'Todas tus regiones ya están en 0% de rebeldía.';
 }
+
+// ============================================================================
+// 5 GRAND STRATEGY SYSTEMS:
+// 1. Military Doctrines  2. Maritime Trade Routes & Blockades
+// 3. Espionage & Sabotage  4. Multilateral Summits & Crises  5. Timelapse
+// ============================================================================
+
+export function selectMilitaryDoctrine(
+  sim: SimulationState,
+  countryId: number,
+  doctrine: Exclude<MilitaryDoctrine, 'none'>
+): { ok: boolean; message: string } {
+  const c = sim.countries[countryId];
+  if (!c || !c.alive) return { ok: false, message: 'País inactivo.' };
+  const info = MILITARY_DOCTRINES.find((d) => d.id === doctrine);
+  if (!info) return { ok: false, message: 'Doctrina no válida.' };
+  if (c.militaryDoctrine === doctrine) {
+    return { ok: false, message: `Ya tienes activa la doctrina ${info.name}.` };
+  }
+  c.militaryDoctrine = doctrine;
+  recomputeTradeRoutes(sim);
+  updateAllEconomies(sim, false);
+  pushChronicle(
+    sim,
+    'event',
+    `${getCountryName(c)} adopta la doctrina militar «${info.name}».`,
+    countryId
+  );
+  if (countryId === sim.playerId) soundEngine.playEvent();
+  return { ok: true, message: `Doctrina «${info.name}» activada.` };
+}
+
+export function recomputeTradeRoutes(sim: SimulationState): void {
+  const routes: MaritimeTradeRoute[] = [];
+  const countByCountry = new Uint8Array(N_COUNTRIES);
+
+  // Clean stale naval blockades (only valid while both alive & at war)
+  if (sim.navalBlockades && sim.navalBlockades.length > 0) {
+    sim.navalBlockades = sim.navalBlockades.filter((b) => {
+      const att = sim.countries[b.attackerId];
+      const tgt = sim.countries[b.targetId];
+      return Boolean(att?.alive && tgt?.alive && hasTreaty(sim, b.attackerId, b.targetId, TREATY_WAR));
+    });
+  } else {
+    sim.navalBlockades = [];
+  }
+
+  const portCountries = sim.countries.filter((c) => c.alive && c.ports.length > 0);
+  if (portCountries.length < 2) {
+    sim.tradeRoutes = routes;
+    return;
+  }
+
+  // Prioritize player first so player routes always appear prominently
+  portCountries.sort((a, b) => {
+    if (a.id === sim.playerId) return -1;
+    if (b.id === sim.playerId) return 1;
+    return b.ports.length - a.ports.length || b.pixels - a.pixels;
+  });
+
+  const isUnderBlockadeBy = (cid: number): number | undefined => {
+    // Explicit blockade action
+    const explicit = sim.navalBlockades.find((b) => b.targetId === cid);
+    if (explicit) return explicit.attackerId;
+    // Automatic blockade if at war with a naval power that has ports or active invasions targeting this country
+    const enemies = getEnemies(sim, cid);
+    for (const eid of enemies) {
+      const e = sim.countries[eid];
+      if (!e || !e.alive) continue;
+      if (e.militaryDoctrine === 'naval_hegemony' && e.ports.length > 0) return eid;
+      const hasInvasion = sim.invasions.some((inv) => inv.attackerId === eid && inv.defenderId === cid);
+      if (hasInvasion) return eid;
+      // Naval proximity: enemy port near our port (< 130px)
+      if (e.ports.length > 0) {
+        const myP = sim.countries[cid].ports[0];
+        if (myP && e.ports.some((ep) => Math.hypot(ep.x - myP.x, ep.y - myP.y) < 130)) {
+          return eid;
+        }
+      }
+    }
+    return undefined;
+  };
+
+  for (let i = 0; i < portCountries.length; i++) {
+    const a = portCountries[i];
+    if (countByCountry[a.id] >= 4) continue;
+    if ((a.embargoUntilDay ?? 0) > sim.totalDays) continue;
+
+    // Pick closest compatible maritime partners with relation > 50
+    const candidates: Array<{ partner: CountryState; dist: number; rel: number }> = [];
+    for (let j = i + 1; j < portCountries.length; j++) {
+      const b = portCountries[j];
+      if (countByCountry[b.id] >= 4) continue;
+      if ((b.embargoUntilDay ?? 0) > sim.totalDays) continue;
+      if (hasTreaty(sim, a.id, b.id, TREATY_WAR)) continue;
+      const rel = getRelation(sim, a.id, b.id);
+      if (rel <= 50) continue;
+      const pA = a.ports[0];
+      const pB = b.ports[0];
+      const dx = Math.abs(pA.x - pB.x);
+      const dy = pA.y - pB.y;
+      // Avoid wrapping across the whole globe visually (> 420px horizontal)
+      if (dx > 420) continue;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 440) continue;
+      candidates.push({ partner: b, dist, rel });
+    }
+
+    candidates.sort((x, y) => {
+      const allyX = hasTreaty(sim, a.id, x.partner.id, TREATY_ALLIANCE) ? -140 : 0;
+      const allyY = hasTreaty(sim, a.id, y.partner.id, TREATY_ALLIANCE) ? -140 : 0;
+      return x.dist + allyX - (y.dist + allyY);
+    });
+
+    for (const cand of candidates) {
+      if (countByCountry[a.id] >= 4) break;
+      const b = cand.partner;
+      if (countByCountry[b.id] >= 4) continue;
+
+      const pA = a.ports[0];
+      const pB = b.ports[0];
+      const blockA = isUnderBlockadeBy(a.id);
+      const blockB = isUnderBlockadeBy(b.id);
+      const blockedById = blockA ?? blockB;
+
+      routes.push({
+        fromId: a.id,
+        toId: b.id,
+        fromX: pA.x,
+        fromY: pA.y,
+        toX: pB.x,
+        toY: pB.y,
+        blocked: blockedById !== undefined,
+        blockedById,
+      });
+      countByCountry[a.id]++;
+      countByCountry[b.id]++;
+      if (routes.length >= 48) break;
+    }
+    if (routes.length >= 48) break;
+  }
+
+  sim.tradeRoutes = routes;
+}
+
+export function getTradeRouteSummary(
+  sim: SimulationState,
+  countryId: number
+): { activeCount: number; blockedCount: number; bonusPct: number } {
+  const routes = sim.tradeRoutes ?? [];
+  let activeCount = 0;
+  let blockedCount = 0;
+  for (const r of routes) {
+    if (r.fromId === countryId || r.toId === countryId) {
+      if (r.blocked) blockedCount++;
+      else activeCount++;
+    }
+  }
+  const c = sim.countries[countryId];
+  const perRoute = c?.militaryDoctrine === 'naval_hegemony' ? 22 : 15;
+  const cap = c?.militaryDoctrine === 'naval_hegemony' ? 88 : 60;
+  return {
+    activeCount,
+    blockedCount,
+    bonusPct: Math.min(cap, activeCount * perRoute),
+  };
+}
+
+export function toggleNavalBlockade(
+  sim: SimulationState,
+  attackerId: number,
+  targetId: number
+): { ok: boolean; message: string } {
+  const att = sim.countries[attackerId];
+  const tgt = sim.countries[targetId];
+  if (!att?.alive || !tgt?.alive) return { ok: false, message: 'País no activo.' };
+  if (!hasTreaty(sim, attackerId, targetId, TREATY_WAR)) {
+    return { ok: false, message: 'Solo puedes imponer un bloqueo naval a un país con el que estés en guerra.' };
+  }
+  if (att.ports.length === 0) {
+    return { ok: false, message: 'Necesitas al menos un Puerto Naval para ejecutar un bloqueo marítimo.' };
+  }
+  if (tgt.ports.length === 0) {
+    return { ok: false, message: `${getCountryName(tgt)} no tiene puertos navales que bloquear.` };
+  }
+  sim.navalBlockades = sim.navalBlockades ?? [];
+  const idx = sim.navalBlockades.findIndex(
+    (b) => b.attackerId === attackerId && b.targetId === targetId
+  );
+  if (idx >= 0) {
+    sim.navalBlockades.splice(idx, 1);
+    recomputeTradeRoutes(sim);
+    updateAllEconomies(sim, false);
+    return { ok: true, message: `Bloqueo naval sobre ${getCountryName(tgt)} levantado.` };
+  }
+  sim.navalBlockades.push({ attackerId, targetId });
+  recomputeTradeRoutes(sim);
+  updateAllEconomies(sim, false);
+  pushChronicle(
+    sim,
+    'war',
+    `${getCountryName(att)} impone un bloqueo naval total sobre los puertos de ${getCountryName(tgt)}, cortando sus rutas comerciales.`,
+    attackerId
+  );
+  if (attackerId === sim.playerId) soundEngine.playBuildStructure('port');
+  return {
+    ok: true,
+    message: `¡Bloqueo naval activo! Cortaste las rutas marítimas de ${getCountryName(tgt)}.`,
+  };
+}
+
+export function getEspionageCost(sim: SimulationState, op: EspionageOpType): number {
+  const isHard = sim.difficulty === 'hard';
+  if (op === 'intel') return isHard ? 900 : 350;
+  if (op === 'fund_rebels') return isHard ? 2400 : 800;
+  return isHard ? 5500 : 1800; // sabotage_antinuke
+}
+
+export function executeEspionageOperation(
+  sim: SimulationState,
+  actorId: number,
+  targetId: number,
+  op: EspionageOpType
+): { ok: boolean; message: string } {
+  const actor = sim.countries[actorId];
+  const target = sim.countries[targetId];
+  if (!actor?.alive || !target?.alive || actorId === targetId) {
+    return { ok: false, message: 'Objetivo no válido para espionaje.' };
+  }
+  sim.espionageCooldownUntilDay = sim.espionageCooldownUntilDay ?? {};
+  sim.intelRevealedUntilDay = sim.intelRevealedUntilDay ?? {};
+  const cdUntil = sim.espionageCooldownUntilDay[targetId] ?? 0;
+  if (cdUntil > sim.totalDays) {
+    return {
+      ok: false,
+      message: `Red de espionaje en ${getCountryName(target)} en enfriamiento (${cdUntil - sim.totalDays} días).`,
+    };
+  }
+  const cost = getEspionageCost(sim, op);
+  if (actor.money < cost) {
+    return {
+      ok: false,
+      message: `Necesitas $${cost.toLocaleString('es-ES')} para esta operación encubierta.`,
+    };
+  }
+
+  actor.money = Math.max(0, actor.money - cost);
+  sim.espionageCooldownUntilDay[targetId] = sim.totalDays + 30;
+  // Slight risk of diplomatic exposure
+  addRelation(sim, actorId, targetId, -6);
+
+  if (op === 'intel') {
+    sim.intelRevealedUntilDay[targetId] = sim.totalDays + 180;
+    pushChronicle(
+      sim,
+      'event',
+      `Inteligencia de ${getCountryName(actor)} infiltra los archivos secretos de ${getCountryName(target)} (+10% ventaja táctica).`,
+      targetId
+    );
+    if (actorId === sim.playerId) soundEngine.playEvent();
+    return {
+      ok: true,
+      message: `Inteligencia obtenida de ${getCountryName(target)}: reservas ($${Math.round(target.money).toLocaleString('es-ES')}), ejército (${Math.round(target.army).toLocaleString('es-ES')}) y +10% ventaja táctica por 6 meses.`,
+    };
+  }
+
+  if (op === 'fund_rebels') {
+    const occupied = sim.countries.filter((c) => !c.alive && c.annexedById === targetId);
+    if (occupied.length > 0) {
+      let boostedNames: string[] = [];
+      for (const occ of occupied.slice(0, 4)) {
+        occ.rebelUnrest = Math.min(100, (occ.rebelUnrest ?? 0) + 45);
+        boostedNames.push(getCountryName(occ));
+      }
+      pushChronicle(
+        sim,
+        'event',
+        `Células rebeldes financiadas en secreto desatan agitación en territorios ocupados por ${getCountryName(target)} (${boostedNames.slice(0, 2).join(', ')}).`,
+        targetId
+      );
+      if (actorId === sim.playerId) soundEngine.playEvent();
+      return {
+        ok: true,
+        message: `¡Células rebeldes financiadas! +45% de rebeldía en ${boostedNames.join(', ')} (territorios ocupados por ${getCountryName(target)}).`,
+      };
+    } else {
+      // No annexed territories: covert sabotage weakens enemy army & drains treasury
+      const armyLoss = Math.max(20, Math.round(target.army * 0.1));
+      target.army = Math.max(10, target.army - armyLoss);
+      pushChronicle(
+        sim,
+        'event',
+        `Sabotaje encubierto provoca deserciones en ${getCountryName(target)} (-${armyLoss.toLocaleString('es-ES')} soldados).`,
+        targetId
+      );
+      if (actorId === sim.playerId) soundEngine.playEvent();
+      return {
+        ok: true,
+        message: `Sin territorios anexados, tus agentes provocaron deserciones internas en ${getCountryName(target)} (-${armyLoss.toLocaleString('es-ES')} soldados).`,
+      };
+    }
+  }
+
+  // sabotage_antinuke
+  if (target.antiNukes.length === 0) {
+    // Refund half if target had no anti-nukes
+    actor.money += Math.round(cost * 0.5);
+    return {
+      ok: false,
+      message: `${getCountryName(target)} no tiene Sistemas Antibombas activos (50% del costo reembolsado).`,
+    };
+  }
+  target.antiNukeSabotagedUntilDay = sim.totalDays + 90;
+  pushChronicle(
+    sim,
+    'event',
+    `¡Sabotaje de inteligencia! Los Sistemas Antibombas de ${getCountryName(target)} quedaron desactivados durante 90 días.`,
+    targetId
+  );
+  if (actorId === sim.playerId) soundEngine.playEvent();
+  return {
+    ok: true,
+    message: `¡Éxito! Los radares Antibombas de ${getCountryName(target)} están saboteados y desactivados por 90 días.`,
+  };
+}
+
+export function buildMultilateralSummitParticipants(
+  sim: SimulationState,
+  focusTargetId?: number,
+  instigatorId?: number
+): MultilateralParticipantSnapshot[] {
+  const player = sim.countries[sim.playerId];
+  const pickedIds: number[] = [];
+
+  const addIfValid = (id: number | undefined) => {
+    if (
+      id === undefined ||
+      id === sim.playerId ||
+      pickedIds.includes(id) ||
+      !sim.countries[id]?.alive
+    ) {
+      return;
+    }
+    pickedIds.push(id);
+  };
+
+  addIfValid(focusTargetId);
+  if (instigatorId !== undefined && instigatorId !== sim.playerId) {
+    addIfValid(instigatorId);
+  }
+
+  // Add neighboring or major powers to reach 3 AI participants (4 nations total including player)
+  const pool = sim.countries
+    .filter((c) => c.alive && c.id !== sim.playerId && !pickedIds.includes(c.id))
+    .map((c) => {
+      let score = c.army * 0.4 + c.pixels * 1.2;
+      if (sim.mapData.landNeighbors[sim.playerId].has(c.id)) score += 600;
+      if (focusTargetId !== undefined && sim.mapData.landNeighbors[focusTargetId]?.has(c.id)) score += 500;
+      if (hasTreaty(sim, sim.playerId, c.id, TREATY_ALLIANCE)) score += 350;
+      if (hasTreaty(sim, sim.playerId, c.id, TREATY_WAR)) score += 450;
+      if (c.seed.continent === player.seed.continent) score += 220;
+      return { id: c.id, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  for (const item of pool) {
+    if (pickedIds.length >= 3) break;
+    pickedIds.push(item.id);
+  }
+
+  return pickedIds.map((cid) => {
+    const c = sim.countries[cid];
+    const annexedCount = sim.countries.filter((o) => !o.alive && o.annexedById === cid).length;
+    return {
+      countryId: cid,
+      name: getCountryName(c),
+      baseName: c.seed.name,
+      iso2: c.seed.iso2,
+      capital: c.seed.capital,
+      continent: c.seed.continent,
+      money: Math.round(c.money),
+      army: Math.round(c.army),
+      territoryKm2: c.pixels * 100,
+      relationWithPlayer: getRelation(sim, sim.playerId, cid),
+      atWarWithPlayer: hasTreaty(sim, sim.playerId, cid, TREATY_WAR),
+      alliedWithPlayer: hasTreaty(sim, sim.playerId, cid, TREATY_ALLIANCE),
+      hasNukesRisk: Boolean(c.lastNukeStrike),
+      annexedCount,
+    };
+  });
+}
+
+export function maybeTriggerMultilateralCrisis(
+  sim: SimulationState,
+  type: MultilateralCrisisType,
+  instigatorId: number
+): void {
+  if (sim.isMultiplayer || sim.outcome !== 'none' || sim.pendingMultilateralCrisis) return;
+  const player = sim.countries[sim.playerId];
+  if (!player?.alive) return;
+
+  sim.triggeredCrisisKeys = sim.triggeredCrisisKeys ?? [];
+  const key = `${type}:${instigatorId}`;
+  if (sim.triggeredCrisisKeys.includes(key)) return;
+  // Cap automatic emergency summits to avoid spam
+  if (sim.triggeredCrisisKeys.length >= 6) return;
+
+  const instigator = sim.countries[instigatorId];
+  if (!instigator?.alive) return;
+
+  const participants = buildMultilateralSummitParticipants(sim, undefined, instigatorId);
+  if (participants.length < 2) return;
+
+  sim.triggeredCrisisKeys.push(key);
+  const instName = getCountryName(instigator);
+  const title =
+    type === 'nuclear_crisis'
+      ? `Crisis Nuclear Global: Detonación de ${instName}`
+      : `Cumbre de Emergencia: Expansión Imperial de ${instName}`;
+  const description =
+    type === 'nuclear_crisis'
+      ? `${instName} ha cruzado el umbral atómico. Las potencias mundiales convocan una Cumbre Multilateral de emergencia para decidir sanciones, un Tratado de No Proliferación o una coalición armada.`
+      : `${instName} ya ha anexado a más de 15 naciones. Potencias vecinas convocan una Cumbre Multilateral para contener su hegemonía mediante embargos o una coalición militar.`;
+
+  sim.pendingMultilateralCrisis = {
+    id: sim.nextIdCounter++,
+    type,
+    title,
+    description,
+    instigatorId,
+    participantIds: participants.map((p) => p.countryId),
+  };
+  pushChronicle(sim, 'event', `CUMBRE MULTILATERAL CONVOCADA: ${title}.`, instigatorId);
+}
+
+export function applyMultilateralSummitOutcome(
+  sim: SimulationState,
+  playerId: number,
+  participantIds: number[],
+  outcome: MultilateralResolutionOutcome
+): AppliedMultilateralResult {
+  const player = sim.countries[playerId];
+  const appliedEffects: string[] = [];
+
+  // 1. Relation deltas across participating countries
+  if (Array.isArray(outcome.relationDeltas)) {
+    for (const rd of outcome.relationDeltas.slice(0, 6)) {
+      const target = findDiplomaticCountryByName(sim, rd.countryName, [playerId]);
+      if (target && participantIds.includes(target.id)) {
+        const clamped = Math.max(-35, Math.min(35, Math.round(rd.delta || 0)));
+        if (clamped !== 0) {
+          addRelation(sim, playerId, target.id, clamped);
+          appliedEffects.push(
+            `Relación con ${getCountryName(target)}: ${clamped > 0 ? '+' : ''}${clamped}`
+          );
+        }
+      }
+    }
+  }
+
+  // 2. Global Trade Embargo resolution
+  if (outcome.embargoTargetCountryName && (outcome.embargoMonths ?? 0) > 0) {
+    const embargoTarget = findDiplomaticCountryByName(sim, outcome.embargoTargetCountryName, []);
+    if (embargoTarget && embargoTarget.alive) {
+      const months = Math.max(1, Math.min(18, Math.round(outcome.embargoMonths ?? 6)));
+      embargoTarget.embargoUntilDay = Math.max(
+        embargoTarget.embargoUntilDay ?? 0,
+        sim.totalDays + months * 30
+      );
+      recomputeTradeRoutes(sim);
+      appliedEffects.push(
+        `Embargo comercial global contra ${getCountryName(embargoTarget)} por ${months} meses (-40% industria y sin rutas marítimas)`
+      );
+    }
+  }
+
+  // 3. Nuclear Non-Proliferation Treaty
+  if ((outcome.nuclearNonProliferationMonths ?? 0) > 0) {
+    const months = Math.max(1, Math.min(24, Math.round(outcome.nuclearNonProliferationMonths ?? 12)));
+    sim.nuclearNonProliferationUntilDay = Math.max(
+      sim.nuclearNonProliferationUntilDay ?? 0,
+      sim.totalDays + months * 30
+    );
+    sim.globalTension = Math.max(10, sim.globalTension - 14);
+    appliedEffects.push(
+      `Tratado Global de No Proliferación Nuclear firmado por ${months} meses (bombas nucleares bloqueadas)`
+    );
+  }
+
+  // 4. Coordinated Military Coalition
+  if (outcome.coalitionTargetCountryName) {
+    const coalTarget = findDiplomaticCountryByName(sim, outcome.coalitionTargetCountryName, []);
+    if (coalTarget && coalTarget.alive) {
+      const declaredMembers: string[] = [];
+      const memberPool = new Set<number>(participantIds);
+      if (Array.isArray(outcome.coalitionMemberNames)) {
+        for (const mn of outcome.coalitionMemberNames) {
+          const found = findDiplomaticCountryByName(sim, mn, [coalTarget.id]);
+          if (found) memberPool.add(found.id);
+        }
+      }
+      for (const mid of memberPool) {
+        if (mid === coalTarget.id) continue;
+        const m = sim.countries[mid];
+        if (!m?.alive) continue;
+        if (!hasTreaty(sim, mid, coalTarget.id, TREATY_WAR)) {
+          setTreatyFlag(sim, mid, coalTarget.id, TREATY_ALLIANCE, false);
+          setTreatyFlag(sim, mid, coalTarget.id, TREATY_WAR, true);
+          sim.truceMonths[idxPair(mid, coalTarget.id)] = 0;
+          sim.truceMonths[idxPair(coalTarget.id, mid)] = 0;
+          sim.wars.push({ a: mid, b: coalTarget.id, startTotalDays: sim.totalDays });
+          declaredMembers.push(getCountryName(m));
+        }
+      }
+      if (declaredMembers.length > 0) {
+        appliedEffects.push(
+          `Coalición militar declarada contra ${getCountryName(coalTarget)} (${declaredMembers.slice(0, 4).join(', ')})`
+        );
+      }
+    }
+  }
+
+  // 5. Multilateral Peace Treaties
+  if (Array.isArray(outcome.globalPeaceBetween)) {
+    for (const pair of outcome.globalPeaceBetween.slice(0, 4)) {
+      const ca = findDiplomaticCountryByName(sim, pair.a, []);
+      const cb = findDiplomaticCountryByName(sim, pair.b, []);
+      if (ca && cb && ca.id !== cb.id && hasTreaty(sim, ca.id, cb.id, TREATY_WAR)) {
+        makePeace(sim, ca.id, cb.id, `Paz multilateral acordada en cumbre internacional.`);
+        appliedEffects.push(`Paz firmada entre ${getCountryName(ca)} y ${getCountryName(cb)}`);
+      }
+    }
+  }
+
+  // 6. Joint economic or military aid to player
+  const aidMoney = Math.max(0, Math.min(25000, Math.round(outcome.aidToPlayerMoney ?? 0)));
+  if (aidMoney > 0 && player.alive) {
+    player.money = Math.min(getMoneyCap(player, sim.difficulty), player.money + aidMoney);
+    appliedEffects.push(`Fondo de ayuda multilateral recibido: +$${aidMoney.toLocaleString('es-ES')}`);
+  }
+  const aidSoldiers = Math.max(0, Math.min(3000, Math.round(outcome.aidToPlayerSoldiers ?? 0)));
+  if (aidSoldiers > 0 && player.alive) {
+    const cap = getArmyCap(player, sim.difficulty);
+    player.army = Math.min(cap, player.army + aidSoldiers);
+    appliedEffects.push(`Contingente multinacional de apoyo: +${aidSoldiers.toLocaleString('es-ES')} soldados`);
+  }
+
+  sim.pendingMultilateralCrisis = null;
+  updateAllEconomies(sim, false);
+  pushChronicle(
+    sim,
+    'event',
+    `RESOLUCIÓN DE CUMBRE MULTILATERAL: ${outcome.headline}`,
+    playerId
+  );
+  recordTimelapseSnapshot(sim, `Cumbre IA: ${outcome.headline}`, 'summit');
+  soundEngine.playEvent();
+
+  return {
+    appliedEffects:
+      appliedEffects.length > 0
+        ? appliedEffects
+        : ['La cumbre cerró con una declaración diplomática conjunta sin sanciones vinculantes.'],
+    outcome,
+  };
+}
+
+export function recordTimelapseSnapshot(
+  sim: SimulationState,
+  milestone?: string,
+  milestoneType?: TimelapseFrame['milestoneType']
+): void {
+  if (!sim.timelapseFrames) sim.timelapseFrames = [];
+  // Avoid duplicate snapshots on the exact same day unless this one carries a milestone
+  const last = sim.timelapseFrames[sim.timelapseFrames.length - 1];
+  if (last && last.totalDays === sim.totalDays && !milestone) return;
+
+  let totalLand = 0;
+  const aliveList: CountryState[] = [];
+  for (const c of sim.countries) {
+    if (c.alive && c.pixels > 0) {
+      totalLand += c.pixels;
+      aliveList.push(c);
+    }
+  }
+  aliveList.sort((a, b) => b.pixels - a.pixels);
+  const topEmpires: TimelapseEmpireStat[] = aliveList.slice(0, 5).map((c) => ({
+    id: c.id,
+    name: getCountryName(c),
+    iso2: c.seed.iso2,
+    color: c.color,
+    pixels: c.pixels,
+    pct: totalLand > 0 ? Math.round((c.pixels / totalLand) * 1000) / 10 : 0,
+  }));
+
+  const frame: TimelapseFrame = {
+    totalDays: sim.totalDays,
+    dateLabel: formatFullDate(sim.day, sim.month, sim.year),
+    grid: downsampleOwnerGrid(sim.ownerGrid),
+    topEmpires,
+    ...(milestone ? { milestone, milestoneType } : {}),
+  };
+
+  if (last && last.totalDays === sim.totalDays && milestone) {
+    sim.timelapseFrames[sim.timelapseFrames.length - 1] = frame;
+    return;
+  }
+
+  sim.timelapseFrames.push(frame);
+  if (sim.timelapseFrames.length > MAX_TIMELAPSE_FRAMES) {
+    // Keep first frame (start) + milestone frames + evenly pruned intermediates
+    const first = sim.timelapseFrames[0];
+    const rest = sim.timelapseFrames.slice(1);
+    // Drop the oldest non-milestone frame to stay bounded
+    const dropIdx = rest.findIndex((f) => !f.milestone);
+    if (dropIdx >= 0) {
+      rest.splice(dropIdx, 1);
+    } else {
+      rest.shift();
+    }
+    sim.timelapseFrames = [first, ...rest];
+  }
+}
+
+export const EMERGENCY_STAND_TERRITORY_PCT = 30;
+export const EMERGENCY_STAND_DURATION_SECONDS = 15;
+export const EMERGENCY_STAND_COOLDOWN_SECONDS = 30;
+
+export interface EmergencyStandStatus {
+  territoryPct: number;
+  belowThreshold: boolean;
+  eligible: boolean;
+  activeSecondsLeft: number;
+  cooldownSecondsLeft: number;
+  moneyToConvert: number;
+  soldiersToGain: number;
+}
+
+export function getEmergencyStandStatus(
+  sim: SimulationState,
+  countryId: number
+): EmergencyStandStatus {
+  const c = sim.countries[countryId];
+  if (!c || !c.alive || c.pixels <= 0) {
+    return {
+      territoryPct: 0,
+      belowThreshold: false,
+      eligible: false,
+      activeSecondsLeft: 0,
+      cooldownSecondsLeft: 0,
+      moneyToConvert: 0,
+      soldiersToGain: 0,
+    };
+  }
+  const basePixels = Math.max(1, c.initialPixels);
+  const rawPct = (c.pixels / basePixels) * 100;
+  const territoryPct = Math.max(1, Math.round(rawPct));
+  const belowThreshold = rawPct < EMERGENCY_STAND_TERRITORY_PCT;
+  const activeSecondsLeft = Math.max(0, Math.round(c.emergencyStandSecondsLeft ?? 0));
+  const cooldownSecondsLeft = Math.max(0, Math.round(c.emergencyStandCooldownSeconds ?? 0));
+  const recruitCost = getArmyRecruitCost(sim.difficulty);
+  const recruitAmount = getArmyRecruitAmount(sim.difficulty);
+  const moneyToConvert = Math.max(0, Math.floor(c.money));
+  const soldiersToGain =
+    moneyToConvert > 0
+      ? Math.max(1, Math.floor((moneyToConvert / recruitCost) * recruitAmount))
+      : 0;
+  const eligible = belowThreshold && activeSecondsLeft === 0 && cooldownSecondsLeft === 0;
+
+  return {
+    territoryPct,
+    belowThreshold,
+    eligible,
+    activeSecondsLeft,
+    cooldownSecondsLeft,
+    moneyToConvert,
+    soldiersToGain,
+  };
+}
+
+export function activateEmergencyStand(
+  sim: SimulationState,
+  countryId: number
+): { ok: boolean; message: string; soldiersGained?: number } {
+  const c = sim.countries[countryId];
+  if (!c || !c.alive) {
+    return { ok: false, message: 'Tu país no está activo.' };
+  }
+  const status = getEmergencyStandStatus(sim, countryId);
+  if (status.activeSecondsLeft > 0) {
+    return {
+      ok: false,
+      message: `Movilización de emergencia ya activa (${status.activeSecondsLeft}s restantes).`,
+    };
+  }
+  if (!status.belowThreshold) {
+    return {
+      ok: false,
+      message: `Solo se desbloquea cuando te queda menos del ${EMERGENCY_STAND_TERRITORY_PCT}% de tu territorio (tienes ${status.territoryPct}%).`,
+    };
+  }
+  if (status.cooldownSecondsLeft > 0) {
+    return {
+      ok: false,
+      message: `Botón de emergencia en recarga (${status.cooldownSecondsLeft}s restantes).`,
+    };
+  }
+
+  const gained = status.soldiersToGain;
+  const spent = status.moneyToConvert;
+  c.money = 0;
+  c.army = Math.round(c.army + gained);
+  c.emergencyStandSecondsLeft = EMERGENCY_STAND_DURATION_SECONDS;
+  c.emergencyStandCooldownSeconds =
+    EMERGENCY_STAND_DURATION_SECONDS + EMERGENCY_STAND_COOLDOWN_SECONDS;
+  c.netIncome = 0;
+
+  updateAllEconomies(sim, false);
+
+  const name = getCountryName(c);
+  pushChronicle(
+    sim,
+    'war',
+    `¡ÚLTIMO BASTIÓN! ${name} convierte todo su tesoro ($${spent.toLocaleString('es-ES')}) en +${gained.toLocaleString('es-ES')} soldados y duplica su velocidad de ataque durante ${EMERGENCY_STAND_DURATION_SECONDS}s.`,
+    countryId
+  );
+  recordTimelapseSnapshot(sim, `Último Bastión de ${name}`, 'war');
+  if (countryId === sim.playerId) {
+    soundEngine.playEvent();
+  }
+
+  return {
+    ok: true,
+    soldiersGained: gained,
+    message:
+      gained > 0
+        ? `¡ÚLTIMO BASTIÓN ACTIVADO! +${gained.toLocaleString('es-ES')} soldados · Ataque ×2 durante ${EMERGENCY_STAND_DURATION_SECONDS}s (ingresos detenidos).`
+        : `¡ÚLTIMO BASTIÓN ACTIVADO! Ataque ×2 durante ${EMERGENCY_STAND_DURATION_SECONDS}s (ingresos detenidos).`,
+  };
+}
+
+
 
