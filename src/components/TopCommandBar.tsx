@@ -91,8 +91,13 @@ export function TopCommandBar({
               <div className="text-xs font-bold text-amber-300 truncate max-w-[84px]">
                 {playerName}
               </div>
-              <div className="text-[10px] text-slate-400 font-mono-num leading-none">
-                {formatFullDate(sim.day, sim.month, sim.year)}
+              <div className="text-[10px] text-slate-400 font-mono-num leading-none flex items-center gap-1">
+                <span>{formatFullDate(sim.day, sim.month, sim.year)}</span>
+                {sim.difficulty === 'ww2' && (
+                  <span className="px-1 bg-emerald-950 border border-amber-400/70 text-[8px] font-bold text-amber-300 uppercase">
+                    II GM · BETA
+                  </span>
+                )}
               </div>
             </div>
           </button>

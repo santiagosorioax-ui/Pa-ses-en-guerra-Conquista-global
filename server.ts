@@ -36,7 +36,7 @@ interface ActivePlayerSession {
   sessionId: string;
   screen: string;
   countryName: string;
-  difficulty: 'normal' | 'hard' | '';
+  difficulty: 'normal' | 'hard' | 'ww2' | '';
   playerLabel: string;
   isSignedIn: boolean;
   firstSeenMs: number;
@@ -325,9 +325,16 @@ function buildLeaderSystemInstruction(ctx: DiplomaticMeetingContext): string {
   );
   const maxTroops = Math.max(0, Math.floor(ctx.target.army * 0.4));
 
+  const modeLabel =
+    ctx.difficulty === 'ww2'
+      ? `Segunda Guerra Mundial (${ctx.dateLabel}, contexto histórico 1939-1945)`
+      : ctx.difficulty === 'hard'
+        ? 'Difícil (duro)'
+        : 'Normal';
+
   return [
     `Eres el líder de ${ctx.target.name} hablando con ${ctx.player.name}.`,
-    `Estado: ${statusText} | Relación: ${ctx.relation}/100 (${tier.label}) | ${ctx.difficulty === 'hard' ? 'Difícil (duro)' : 'Normal'}. ${tier.guidance}`,
+    `Estado: ${statusText} | Relación: ${ctx.relation}/100 (${tier.label}) | Modo: ${modeLabel}. ${tier.guidance}`,
     `${ctx.target.name}: $${Math.round(ctx.target.money)} (ayuda máx ~$${maxAid}), Ejército ${Math.round(ctx.target.army)} (máx ${maxTroops}), ${Math.round(ctx.target.territoryKm2)} km². ${ctx.player.name}: $${Math.round(ctx.player.money)}, Ejército ${Math.round(ctx.player.army)}.`,
     'Puedes acordar: dinero, soldados, % de territorio (o unificación 100% solo si relación>=90 o derrota), minas, ciudades, puertos, defensas, cuarteles, antibombas, alianza, paz, guerra, tregua en meses, acciones contra terceros, ataques/recarga nuclear o rebeliones.',
     'Responde en 1 o 2 frases cortas en español, muy directo. Si aceptas dar algo, di cifra exacta (ej: "$500", "15% de territorio", "2 minas").',
@@ -361,7 +368,7 @@ function buildArbiterSystemInstruction(ctx: DiplomaticMeetingContext): string {
     `- País del Jugador: ${ctx.player.name} (Dinero: $${Math.round(ctx.player.money)}, Ingreso: $${Math.round(ctx.player.netIncome)}/mes, Ejército: ${Math.round(ctx.player.army)}/${Math.round(ctx.player.armyCap)}, Territorio: ${Math.round(ctx.player.territoryKm2)} km²).`,
     `- País IA Interlocutor: ${ctx.target.name} (Dinero: $${Math.round(ctx.target.money)}, Ingreso: $${Math.round(ctx.target.netIncome)}/mes, Ejército: ${Math.round(ctx.target.army)}/${Math.round(ctx.target.armyCap)}, Territorio: ${Math.round(ctx.target.territoryKm2)} km²).`,
     `- Aliados de ${ctx.target.name}: ${ctx.target.allies.join(', ') || 'Ninguno'}. Enemigos de ${ctx.target.name}: ${ctx.target.enemies.join(', ') || 'Ninguno'}.`,
-    `- Relación antes de la reunión: ${ctx.relation}/100 | En guerra: ${ctx.atWar ? 'SÍ' : 'NO'} | Aliados: ${ctx.allied ? 'SÍ' : 'NO'} | Dificultad: ${ctx.difficulty === 'hard' ? 'Difícil' : 'Normal'}.`,
+    `- Relación antes de la reunión: ${ctx.relation}/100 | En guerra: ${ctx.atWar ? 'SÍ' : 'NO'} | Aliados: ${ctx.allied ? 'SÍ' : 'NO'} | Modo: ${ctx.difficulty === 'ww2' ? 'Segunda Guerra Mundial (1939)' : ctx.difficulty === 'hard' ? 'Difícil' : 'Normal'}.`,
     `- Países activos disponibles: ${ctx.aliveCountryNames.slice(0, 195).join(', ')}.`,
     '',
     'REGLAS ESTRICTAS PARA APLICAR LOS ACUERDOS AL JUEGO (NUNCA DEJES EN 0 ALGO QUE EL PAÍS IA ACEPTÓ):',
@@ -465,7 +472,13 @@ async function startServer() {
     const countryName =
       typeof body.countryName === 'string' ? body.countryName.trim().slice(0, 60) : '';
     const difficulty =
-      body.difficulty === 'hard' ? 'hard' : body.difficulty === 'normal' ? 'normal' : '';
+      body.difficulty === 'hard'
+        ? 'hard'
+        : body.difficulty === 'ww2'
+          ? 'ww2'
+          : body.difficulty === 'normal'
+            ? 'normal'
+            : '';
     const playerLabel =
       typeof body.playerLabel === 'string' && body.playerLabel.trim()
         ? body.playerLabel.trim().slice(0, 60)
@@ -574,6 +587,7 @@ async function startServer() {
     gameModes: [
       { id: 'normal', name: 'Modo Normal', description: 'Campaña clásica con relaciones geopolíticas reales y economía equilibrada.' },
       { id: 'hard', name: 'Modo Difícil', description: 'Desbloqueable al capturar 50 países en una sola partida; ejércitos masivos e IA implacable.' },
+      { id: 'ww2', name: 'Segunda Guerra Mundial (1939)', description: 'Escenario histórico iniciado el 1 de septiembre de 1939 con fronteras e imperios de la época y 26 potencias jugables.' },
       { id: 'online', name: 'Modo Online', description: 'Salas privadas de 4 dígitos para multijugador en vivo con los 195 países.' },
     ],
     coreSystems: [

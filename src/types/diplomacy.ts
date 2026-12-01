@@ -31,7 +31,7 @@ export interface DiplomaticMeetingContext {
   relation: number; // 1..100
   atWar: boolean;
   allied: boolean;
-  difficulty: 'normal' | 'hard';
+  difficulty: 'normal' | 'hard' | 'ww2';
   dateLabel: string;
   globalTension: number;
   aliveCountryNames: string[];
@@ -124,7 +124,7 @@ export interface MultilateralSummitContext {
   instigatorCountryName?: string;
   player: DiplomaticNationSnapshot;
   participants: MultilateralParticipantSnapshot[]; // 2..3 AI leaders alongside player (3..4 nations total)
-  difficulty: 'normal' | 'hard';
+  difficulty: 'normal' | 'hard' | 'ww2';
   dateLabel: string;
   globalTension: number;
   aliveCountryNames: string[];

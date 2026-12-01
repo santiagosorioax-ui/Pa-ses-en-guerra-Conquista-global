@@ -14,6 +14,7 @@ import {
   Play,
   Search,
   Smartphone,
+  Swords,
   Trash2,
   Trophy,
   ZoomIn,
@@ -21,10 +22,18 @@ import {
 } from 'lucide-react';
 import { TOTAL_ACHIEVEMENTS } from '../data/achievements';
 import { COUNTRIES_195, type Continent, type CountrySeed } from '../data/countries195';
+import {
+  WW2_FACTION_LABELS,
+  WW2_PLAYABLE_COUNTRIES,
+  WW2_PLAYABLE_ID_SET,
+  buildWw2OwnerGridAndCounts,
+  getWw2CountryConfigById,
+  isWw2PlayableCountryId,
+  type Ww2Faction,
+} from '../data/ww2Scenario1939';
 import { useFirebase } from '../contexts/FirebaseContext';
 import {
-  computeInitialArmy,
-  computeInitialMoney,
+  getInitialCountryPreviewStats,
   type GameDifficulty,
 } from '../engine/gameSimulation';
 import { MAP_H, MAP_W, buildWorldMapData, lonToX, latToY } from '../engine/mapRasterizer';
@@ -58,6 +67,21 @@ const CONTINENTS: Array<'Todos' | Continent> = [
   'Oceanía',
 ];
 
+const WW2_FACTIONS: Array<'all' | Ww2Faction> = [
+  'all',
+  'axis',
+  'allies',
+  'comintern',
+  'neutral_key',
+];
+
+function getWw2FactionBadgeClass(faction: Ww2Faction): string {
+  if (faction === 'axis') return 'bg-rose-950/90 border-rose-500/70 text-rose-300';
+  if (faction === 'allies') return 'bg-sky-950/90 border-sky-500/70 text-sky-300';
+  if (faction === 'comintern') return 'bg-red-950/90 border-amber-500/70 text-amber-300';
+  return 'bg-slate-900 border-slate-600 text-slate-300';
+}
+
 export function CountrySelectScreen({
   deviceMode,
   difficulty,
@@ -73,6 +97,7 @@ export function CountrySelectScreen({
   onResetTutorial,
 }: CountrySelectScreenProps) {
   const isHard = difficulty === 'hard';
+  const isWw2 = difficulty === 'ww2';
   const {
     user,
     authReady,
@@ -84,16 +109,42 @@ export function CountrySelectScreen({
   } = useFirebase();
 
   const mapData = useMemo(() => buildWorldMapData(), []);
+  const ww2Preview = useMemo(
+    () => (isWw2 ? buildWw2OwnerGridAndCounts(mapData) : null),
+    [isWw2, mapData]
+  );
+
   const [selectedId, setSelectedId] = useState<number>(() => {
-    return COUNTRIES_195.find((c) => c.iso2 === 'ES')?.id ?? 0;
+    const defaultIso = difficulty === 'ww2' ? 'DE' : 'ES';
+    return COUNTRIES_195.find((c) => c.iso2 === defaultIso)?.id ?? 0;
   });
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [search, setSearch] = useState('');
   const [continent, setContinent] = useState<'Todos' | Continent>('Todos');
+  const [ww2Faction, setWw2Faction] = useState<'all' | Ww2Faction>('all');
+  const [ww2MinorNotice, setWw2MinorNotice] = useState<string | null>(null);
+  const ww2NoticeTimerRef = useRef<number | null>(null);
   const [resumingId, setResumingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [cloudActionError, setCloudActionError] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<'map' | 'list' | 'cloud'>('map');
+
+  // Ensure selected country is always valid when switching into WWII 1939 mode
+  useEffect(() => {
+    if (isWw2 && !isWw2PlayableCountryId(selectedId)) {
+      const germanyId = COUNTRIES_195.find((c) => c.iso2 === 'DE')?.id;
+      if (germanyId !== undefined) setSelectedId(germanyId);
+    }
+    setWw2MinorNotice(null);
+  }, [isWw2, selectedId]);
+
+  useEffect(() => {
+    return () => {
+      if (ww2NoticeTimerRef.current !== null) {
+        window.clearTimeout(ww2NoticeTimerRef.current);
+      }
+    };
+  }, []);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -109,6 +160,33 @@ export function CountrySelectScreen({
 
   const filteredCountries = useMemo(() => {
     const q = search.trim().toLowerCase();
+    if (isWw2) {
+      const factionOrder: Record<Ww2Faction, number> = {
+        axis: 0,
+        allies: 1,
+        comintern: 2,
+        neutral_key: 3,
+      };
+      return COUNTRIES_195.filter((c) => {
+        const cfg = getWw2CountryConfigById(c.id);
+        if (!cfg) return false;
+        if (ww2Faction !== 'all' && cfg.faction !== ww2Faction) return false;
+        if (!q) return true;
+        return (
+          cfg.historicalName.toLowerCase().includes(q) ||
+          c.name.toLowerCase().includes(q) ||
+          c.capital.toLowerCase().includes(q) ||
+          c.iso2.toLowerCase() === q
+        );
+      }).sort((a, b) => {
+        const ca = getWw2CountryConfigById(a.id)!;
+        const cb = getWw2CountryConfigById(b.id)!;
+        if (factionOrder[ca.faction] !== factionOrder[cb.faction]) {
+          return factionOrder[ca.faction] - factionOrder[cb.faction];
+        }
+        return cb.startArmy - ca.startArmy;
+      });
+    }
     return COUNTRIES_195.filter((c) => {
       if (continent !== 'Todos' && c.continent !== continent) return false;
       if (!q) return true;
@@ -118,17 +196,37 @@ export function CountrySelectScreen({
         c.iso2.toLowerCase() === q
       );
     }).sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  }, [search, continent]);
+  }, [search, continent, isWw2, ww2Faction]);
 
   const selectedCountry: CountrySeed = COUNTRIES_195[selectedId];
+  const selectedWw2Cfg = isWw2 ? getWw2CountryConfigById(selectedId) : undefined;
+  const selectedPreviewStats = getInitialCountryPreviewStats(
+    selectedCountry,
+    difficulty,
+    ww2Preview ? ww2Preview.pixelCounts[selectedCountry.id] : undefined
+  );
+  const selectedPixelCount = ww2Preview
+    ? ww2Preview.pixelCounts[selectedCountry.id]
+    : mapData.initialPixelCounts[selectedCountry.id];
 
-  // Re-render offscreen pixel map when selection or hover changes
+  // Re-render offscreen pixel map when selection, hover, or scenario changes
   useEffect(() => {
     if (!offscreenRef.current) {
       offscreenRef.current = document.createElement('canvas');
     }
-    renderStaticPreviewToBuffer(mapData, selectedId, hoveredId, offscreenRef.current);
-  }, [mapData, selectedId, hoveredId]);
+    renderStaticPreviewToBuffer(
+      mapData,
+      selectedId,
+      hoveredId,
+      offscreenRef.current,
+      ww2Preview
+        ? {
+            ownerGridOverride: ww2Preview.ownerGrid,
+            selectableIds: WW2_PLAYABLE_ID_SET,
+          }
+        : undefined
+    );
+  }, [mapData, selectedId, hoveredId, ww2Preview]);
 
   // Draw loop for smooth zoom/pan preview
   useEffect(() => {
@@ -193,14 +291,15 @@ export function CountrySelectScreen({
 
   const findCountryAt = (mx: number, my: number): number | null => {
     if (mx < 0 || mx >= MAP_W || my < 0 || my >= MAP_H) return null;
-    const direct = mapData.ownerGrid[my * MAP_W + mx];
+    const grid = ww2Preview ? ww2Preview.ownerGrid : mapData.ownerGrid;
+    const direct = grid[my * MAP_W + mx];
     if (direct >= 0) return direct;
     for (let dy = -2; dy <= 2; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
         const px = mx + dx;
         const py = my + dy;
         if (px >= 0 && px < MAP_W && py >= 0 && py < MAP_H) {
-          const id = mapData.ownerGrid[py * MAP_W + px];
+          const id = grid[py * MAP_W + px];
           if (id >= 0) return id;
         }
       }
@@ -209,6 +308,21 @@ export function CountrySelectScreen({
   };
 
   const selectAndCenter = (c: CountrySeed, zoomTo = false) => {
+    if (isWw2 && !isWw2PlayableCountryId(c.id)) {
+      soundEngine.playClick();
+      setWw2MinorNotice(
+        `${c.name} es un país neutral menor en 1939 · Solo las ${WW2_PLAYABLE_COUNTRIES.length} potencias influyentes son jugables.`
+      );
+      if (ww2NoticeTimerRef.current !== null) {
+        window.clearTimeout(ww2NoticeTimerRef.current);
+      }
+      ww2NoticeTimerRef.current = window.setTimeout(() => {
+        ww2NoticeTimerRef.current = null;
+        setWw2MinorNotice(null);
+      }, 3400);
+      return;
+    }
+    setWw2MinorNotice(null);
     setSelectedId(c.id);
     soundEngine.playSelectCountry();
     if (zoomTo) {
@@ -219,8 +333,11 @@ export function CountrySelectScreen({
   };
 
   const handleRandomCountry = () => {
-    const pick = COUNTRIES_195[Math.floor(Math.random() * COUNTRIES_195.length)];
-    selectAndCenter(pick, true);
+    const pool = isWw2
+      ? COUNTRIES_195.filter((c) => isWw2PlayableCountryId(c.id))
+      : COUNTRIES_195;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    if (pick) selectAndCenter(pick, true);
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -381,6 +498,11 @@ export function CountrySelectScreen({
                     {camp.difficulty === 'hard' && (
                       <span className="text-[9px] font-mono-num font-bold px-1 py-0.5 bg-red-950/90 border border-red-500/70 text-red-300 uppercase shrink-0">
                         Difícil
+                      </span>
+                    )}
+                    {camp.difficulty === 'ww2' && (
+                      <span className="text-[9px] font-mono-num font-bold px-1 py-0.5 bg-emerald-950/90 border border-amber-400/70 text-amber-300 uppercase shrink-0">
+                        II GM · 1939
                       </span>
                     )}
                     {idx === 0 && (
@@ -581,6 +703,12 @@ export function CountrySelectScreen({
                 <span>Difícil</span>
               </span>
             )}
+            {isWw2 && (
+              <span className="px-1.5 py-0.5 bg-emerald-950/90 border border-amber-400/80 text-[9px] font-mono-num font-extrabold text-amber-300 uppercase flex items-center gap-0.5 shrink-0">
+                <Swords className="w-2.5 h-2.5" />
+                <span>II GM 1939 · BETA</span>
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -679,8 +807,16 @@ export function CountrySelectScreen({
               />
 
               <div className="pointer-events-none absolute top-2.5 left-2.5 bg-[#111B2B]/90 border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300">
-                Toca un país · Pellizca para zoom
+                {isWw2
+                  ? 'Mapa Mundial 1939 · Toca una potencia destacada'
+                  : 'Toca un país · Pellizca para zoom'}
               </div>
+
+              {ww2MinorNotice && (
+                <div className="pointer-events-none absolute top-11 left-2.5 right-2.5 bg-[#111B2B]/95 border border-amber-500/70 px-3 py-1.5 text-[11px] text-amber-200 shadow-lg">
+                  {ww2MinorNotice}
+                </div>
+              )}
 
               <div className="absolute bottom-3 right-3 flex items-center gap-1.5">
                 <button
@@ -743,25 +879,41 @@ export function CountrySelectScreen({
                 </div>
 
                 <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-                  {CONTINENTS.map((cont) => (
-                    <button
-                      key={cont}
-                      onClick={() => setContinent(cont)}
-                      className={`px-3 py-1.5 text-xs font-medium border whitespace-nowrap shrink-0 cursor-pointer ${
-                        continent === cont
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/60'
-                          : 'bg-slate-900 text-slate-400 border-slate-800'
-                      }`}
-                    >
-                      {cont}
-                    </button>
-                  ))}
+                  {isWw2
+                    ? WW2_FACTIONS.map((fac) => (
+                        <button
+                          key={fac}
+                          onClick={() => setWw2Faction(fac)}
+                          className={`px-3 py-1.5 text-xs font-medium border whitespace-nowrap shrink-0 cursor-pointer ${
+                            ww2Faction === fac
+                              ? 'bg-emerald-500/20 text-amber-300 border-amber-400/70'
+                              : 'bg-slate-900 text-slate-400 border-slate-800'
+                          }`}
+                        >
+                          {fac === 'all' ? `Todas (${WW2_PLAYABLE_COUNTRIES.length})` : WW2_FACTION_LABELS[fac]}
+                        </button>
+                      ))
+                    : CONTINENTS.map((cont) => (
+                        <button
+                          key={cont}
+                          onClick={() => setContinent(cont)}
+                          className={`px-3 py-1.5 text-xs font-medium border whitespace-nowrap shrink-0 cursor-pointer ${
+                            continent === cont
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/60'
+                              : 'bg-slate-900 text-slate-400 border-slate-800'
+                          }`}
+                        >
+                          {cont}
+                        </button>
+                      ))}
                 </div>
               </div>
 
               <div className="flex-1 overflow-y-auto divide-y divide-slate-800/70">
                 {filteredCountries.map((c) => {
                   const isSel = c.id === selectedId;
+                  const ww2Cfg = isWw2 ? getWw2CountryConfigById(c.id) : undefined;
+                  const stats = getInitialCountryPreviewStats(c, difficulty);
                   return (
                     <button
                       key={c.id}
@@ -776,20 +928,27 @@ export function CountrySelectScreen({
                       <div className="flex items-center gap-3 min-w-0">
                         <PixelFlag country={c} size="sm" />
                         <div className="min-w-0">
-                          <div className={`text-xs font-semibold truncate ${isSel ? 'text-amber-300' : 'text-slate-100'}`}>
-                            {c.name}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className={`text-xs font-semibold truncate ${isSel ? 'text-amber-300' : 'text-slate-100'}`}>
+                              {stats.displayName}
+                            </span>
+                            {ww2Cfg && (
+                              <span className={`px-1 py-0.2 border text-[9px] font-mono-num uppercase shrink-0 ${getWw2FactionBadgeClass(ww2Cfg.faction)}`}>
+                                {WW2_FACTION_LABELS[ww2Cfg.faction]}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-400 truncate">
-                            {c.capital} · {c.continent}
+                            {ww2Cfg ? ww2Cfg.roleSummary : `${c.capital} · ${c.continent}`}
                           </div>
                         </div>
                       </div>
                       <div className="text-right shrink-0 ml-2 font-mono-num text-[11px]">
                         <div className="text-amber-300">
-                          ${computeInitialMoney(c.gdp, c.military, difficulty).toLocaleString('es-ES')}
+                          ${stats.money.toLocaleString('es-ES')}
                         </div>
                         <div className="text-rose-300">
-                          Ej. {computeInitialArmy(c.military, difficulty).toLocaleString('es-ES')}
+                          Ej. {stats.army.toLocaleString('es-ES')}
                         </div>
                       </div>
                     </button>
@@ -813,17 +972,22 @@ export function CountrySelectScreen({
               <PixelFlag country={selectedCountry} size="md" />
               <div className="min-w-0">
                 <div className="text-sm font-bold text-white truncate flex items-center gap-1.5">
-                  <span className="truncate">{selectedCountry.name}</span>
+                  <span className="truncate">{selectedPreviewStats.displayName}</span>
                   {isHard && (
                     <span className="px-1.5 py-0.5 bg-red-950/90 border border-red-500/80 text-[9px] font-mono-num font-bold text-red-300 uppercase shrink-0">
                       Modo Difícil
                     </span>
                   )}
+                  {selectedWw2Cfg && (
+                    <span className={`px-1.5 py-0.5 border text-[9px] font-mono-num font-bold uppercase shrink-0 ${getWw2FactionBadgeClass(selectedWw2Cfg.faction)}`}>
+                      {WW2_FACTION_LABELS[selectedWw2Cfg.faction]} · 1939
+                    </span>
+                  )}
                 </div>
                 <div className="text-[11px] text-slate-400 truncate">
                   {selectedCountry.capital} · $
-                  {computeInitialMoney(selectedCountry.gdp, selectedCountry.military, difficulty).toLocaleString('es-ES')} · Ej.{' '}
-                  {computeInitialArmy(selectedCountry.military, difficulty).toLocaleString('es-ES')} · {mapData.initialPixelCounts[selectedCountry.id]} px
+                  {selectedPreviewStats.money.toLocaleString('es-ES')} · Ej.{' '}
+                  {selectedPreviewStats.army.toLocaleString('es-ES')} · {selectedPixelCount} px
                 </div>
               </div>
             </div>
@@ -837,11 +1001,19 @@ export function CountrySelectScreen({
             className={`w-full min-h-[44px] py-2.5 px-4 font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer ${
               isHard
                 ? 'bg-red-600 hover:bg-red-500 text-white'
-                : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                : isWw2
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
             }`}
           >
             <Play className="w-4 h-4 fill-current" />
-            <span>{isHard ? 'Comenzar en Modo Difícil' : 'Comenzar Campaña'}</span>
+            <span>
+              {isHard
+                ? 'Comenzar en Modo Difícil'
+                : isWw2
+                  ? 'Comenzar II Guerra Mundial (1939)'
+                  : 'Comenzar Campaña'}
+            </span>
           </button>
         </div>
       </div>
@@ -878,8 +1050,16 @@ export function CountrySelectScreen({
                 <span>Modo Difícil</span>
               </span>
             )}
+            {isWw2 && (
+              <span className="px-2 py-0.5 bg-emerald-950/90 border border-amber-400/80 text-[10px] font-mono-num font-extrabold text-amber-300 uppercase flex items-center gap-1 shrink-0">
+                <Swords className="w-3 h-3" />
+                <span>II Guerra Mundial · 1939 · BETA</span>
+              </span>
+            )}
             <span className="text-xs text-slate-400 whitespace-nowrap">
-              195 países soberanos · Mapa táctico global en 2D
+              {isWw2
+                ? `${WW2_PLAYABLE_COUNTRIES.length} potencias históricas jugables · Fronteras de septiembre de 1939`
+                : '195 países soberanos · Mapa táctico global en 2D'}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -963,29 +1143,55 @@ export function CountrySelectScreen({
           />
 
           <div className="pointer-events-none absolute bottom-4 left-4 bg-[#111B2B]/90 border border-slate-700 px-3 py-2 text-xs text-slate-300">
-            Haz clic en cualquier territorio del mapa o usa el buscador derecho · Rueda del ratón para zoom · Arrastra para moverte
+            {isWw2
+              ? 'Mapa histórico de 1939 · Solo las potencias destacadas son jugables · Rueda del ratón para zoom · Arrastra para moverte'
+              : 'Haz clic en cualquier territorio del mapa o usa el buscador derecho · Rueda del ratón para zoom · Arrastra para moverte'}
           </div>
 
-          {hoveredId !== null && (
-            <div className="pointer-events-none absolute top-4 left-4 bg-[#111B2B]/95 border border-slate-700 px-3 py-2 flex items-center gap-2.5 shadow-lg">
-              <PixelFlag country={COUNTRIES_195[hoveredId]} size="sm" />
-              <div className="text-xs">
-                <span className="font-semibold text-white">{COUNTRIES_195[hoveredId].name}</span>
-                <span className="text-slate-400"> · {COUNTRIES_195[hoveredId].continent}</span>
-              </div>
+          {ww2MinorNotice && (
+            <div className="pointer-events-none absolute top-16 left-4 bg-[#111B2B]/95 border border-amber-500/80 px-3 py-2 text-xs text-amber-200 shadow-lg max-w-md">
+              {ww2MinorNotice}
             </div>
           )}
+
+          {hoveredId !== null && (() => {
+            const hCountry = COUNTRIES_195[hoveredId];
+            const hCfg = isWw2 ? getWw2CountryConfigById(hoveredId) : undefined;
+            return (
+              <div className="pointer-events-none absolute top-4 left-4 bg-[#111B2B]/95 border border-slate-700 px-3 py-2 flex items-center gap-2.5 shadow-lg">
+                <PixelFlag country={hCountry} size="sm" />
+                <div className="text-xs flex items-center gap-1.5">
+                  <span className="font-semibold text-white">
+                    {hCfg ? hCfg.historicalName : hCountry.name}
+                  </span>
+                  {isWw2 ? (
+                    hCfg ? (
+                      <span className={`px-1 py-0.2 border text-[9px] font-mono-num uppercase ${getWw2FactionBadgeClass(hCfg.faction)}`}>
+                        {WW2_FACTION_LABELS[hCfg.faction]}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">· Neutral menor (no jugable)</span>
+                    )
+                  ) : (
+                    <span className="text-slate-400"> · {hCountry.continent}</span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
-      {/* Right 195-Country Selector, Cloud Saves & Launch Panel */}
+      {/* Right Country Selector, Cloud Saves & Launch Panel */}
       <aside className="w-[415px] shrink-0 border-l border-slate-800 bg-[#111B2B] flex flex-col h-full">
         {renderCloudPanel()}
 
         <div className="p-4 border-b border-slate-800 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-100">
-              Nueva Campaña ({filteredCountries.length}/195)
+              {isWw2
+                ? `Potencias 1939 (${filteredCountries.length}/${WW2_PLAYABLE_COUNTRIES.length})`
+                : `Nueva Campaña (${filteredCountries.length}/195)`}
             </h2>
             <button
               onClick={handleRandomCountry}
@@ -1002,32 +1208,48 @@ export function CountrySelectScreen({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar país, capital o código..."
+              placeholder={isWw2 ? 'Buscar potencia de 1939...' : 'Buscar país, capital o código...'}
               className="w-full bg-[#0B121E] border border-slate-700 pl-9 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
             />
           </div>
 
           <div className="flex flex-wrap gap-1">
-            {CONTINENTS.map((cont) => (
-              <button
-                key={cont}
-                onClick={() => setContinent(cont)}
-                className={`px-2 py-1 text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
-                  continent === cont
-                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/60'
-                    : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
-                }`}
-              >
-                {cont}
-              </button>
-            ))}
+            {isWw2
+              ? WW2_FACTIONS.map((fac) => (
+                  <button
+                    key={fac}
+                    onClick={() => setWw2Faction(fac)}
+                    className={`px-2 py-1 text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                      ww2Faction === fac
+                        ? 'bg-emerald-500/20 text-amber-300 border-amber-400/70'
+                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {fac === 'all' ? 'Todas' : WW2_FACTION_LABELS[fac]}
+                  </button>
+                ))
+              : CONTINENTS.map((cont) => (
+                  <button
+                    key={cont}
+                    onClick={() => setContinent(cont)}
+                    className={`px-2 py-1 text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                      continent === cont
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/60'
+                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {cont}
+                  </button>
+                ))}
           </div>
         </div>
 
-        {/* Scrollable 195-Country Directory */}
+        {/* Scrollable Country Directory */}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-800/70">
           {filteredCountries.map((c) => {
             const isSel = c.id === selectedId;
+            const ww2Cfg = isWw2 ? getWw2CountryConfigById(c.id) : undefined;
+            const stats = getInitialCountryPreviewStats(c, difficulty);
             return (
               <button
                 key={c.id}
@@ -1039,20 +1261,27 @@ export function CountrySelectScreen({
                 <div className="flex items-center gap-3 min-w-0">
                   <PixelFlag country={c} size="sm" />
                   <div className="min-w-0">
-                    <div className={`text-xs font-semibold truncate ${isSel ? 'text-amber-300' : 'text-slate-100'}`}>
-                      {c.name}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className={`text-xs font-semibold truncate ${isSel ? 'text-amber-300' : 'text-slate-100'}`}>
+                        {stats.displayName}
+                      </span>
+                      {ww2Cfg && (
+                        <span className={`px-1 py-0.2 border text-[9px] font-mono-num uppercase shrink-0 ${getWw2FactionBadgeClass(ww2Cfg.faction)}`}>
+                          {WW2_FACTION_LABELS[ww2Cfg.faction]}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-400 truncate">
-                      {c.capital} · {c.continent}
+                      {ww2Cfg ? ww2Cfg.roleSummary : `${c.capital} · ${c.continent}`}
                     </div>
                   </div>
                 </div>
                 <div className="text-right shrink-0 ml-2 font-mono-num text-[11px]">
                   <div className="text-amber-300">
-                    ${computeInitialMoney(c.gdp, c.military, difficulty).toLocaleString('es-ES')}
+                    ${stats.money.toLocaleString('es-ES')}
                   </div>
                   <div className="text-rose-300">
-                    Ej. {computeInitialArmy(c.military, difficulty).toLocaleString('es-ES')}
+                    Ej. {stats.army.toLocaleString('es-ES')}
                   </div>
                 </div>
               </button>
@@ -1065,9 +1294,18 @@ export function CountrySelectScreen({
           <div className="flex items-center gap-3">
             <PixelFlag country={selectedCountry} size="lg" />
             <div className="min-w-0">
-              <div className="text-sm font-bold text-white truncate">{selectedCountry.name}</div>
-              <div className="text-xs text-slate-400">
-                Capital: {selectedCountry.capital} · {selectedCountry.continent}
+              <div className="text-sm font-bold text-white truncate flex items-center gap-1.5">
+                <span className="truncate">{selectedPreviewStats.displayName}</span>
+                {selectedWw2Cfg && (
+                  <span className={`px-1.5 py-0.5 border text-[9px] font-mono-num font-bold uppercase shrink-0 ${getWw2FactionBadgeClass(selectedWw2Cfg.faction)}`}>
+                    {WW2_FACTION_LABELS[selectedWw2Cfg.faction]}
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-slate-400 truncate">
+                {selectedWw2Cfg
+                  ? selectedWw2Cfg.roleSummary
+                  : `Capital: ${selectedCountry.capital} · ${selectedCountry.continent}`}
               </div>
             </div>
           </div>
@@ -1076,19 +1314,19 @@ export function CountrySelectScreen({
             <div>
               <div className="text-[10px] text-slate-400">Dinero Inicial</div>
               <div className="text-xs font-semibold text-amber-300">
-                ${computeInitialMoney(selectedCountry.gdp, selectedCountry.military, difficulty).toLocaleString('es-ES')}
+                ${selectedPreviewStats.money.toLocaleString('es-ES')}
               </div>
             </div>
             <div>
               <div className="text-[10px] text-slate-400">Ejército Inicial</div>
               <div className="text-xs font-semibold text-rose-400">
-                {computeInitialArmy(selectedCountry.military, difficulty).toLocaleString('es-ES')}
+                {selectedPreviewStats.army.toLocaleString('es-ES')}
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-slate-400">Territorio</div>
+              <div className="text-[10px] text-slate-400">Territorio {isWw2 ? '1939' : ''}</div>
               <div className="text-xs font-semibold text-sky-400">
-                {mapData.initialPixelCounts[selectedCountry.id]} px
+                {selectedPixelCount} px
               </div>
             </div>
           </div>
@@ -1101,11 +1339,19 @@ export function CountrySelectScreen({
             className={`w-full py-2.5 px-4 font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer ${
               isHard
                 ? 'bg-red-600 hover:bg-red-500 text-white'
-                : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                : isWw2
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
             }`}
           >
             <Play className="w-4 h-4 fill-current" />
-            <span>{isHard ? 'Comenzar en Modo Difícil' : 'Comenzar Campaña'}</span>
+            <span>
+              {isHard
+                ? 'Comenzar en Modo Difícil'
+                : isWw2
+                  ? 'Comenzar II Guerra Mundial (1939)'
+                  : 'Comenzar Campaña'}
+            </span>
           </button>
         </div>
       </aside>

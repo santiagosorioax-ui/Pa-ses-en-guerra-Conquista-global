@@ -510,7 +510,12 @@ export function buildCampaignSnapshotPayload(
 export function restoreSimulationFromSnapshot(
   raw: Record<string, unknown>
 ): SimulationState {
-  const mapData = buildWorldMapData();
+  const baseMapData = buildWorldMapData();
+  const mapData: WorldMapData = {
+    ...baseMapData,
+    landNeighbors: baseMapData.landNeighbors.map((s) => new Set(s)),
+    navalNeighbors: baseMapData.navalNeighbors.map((s) => new Set(s)),
+  };
 
   const rleField = raw.ownerGridRle as Bytes;
   const relField = raw.relationsBytes as Bytes;
@@ -528,10 +533,13 @@ export function restoreSimulationFromSnapshot(
   recomputeLandNeighborsFromGrid(mapData, ownerGrid);
 
   const countries = hydrateCountries(raw.countries as SerializedCountry[], mapData);
+  const campIdStr = String(raw.campaignId ?? '');
   const difficulty: GameDifficulty =
-    raw.difficulty === 'hard' || String(raw.campaignId ?? '').startsWith('hard_')
-      ? 'hard'
-      : 'normal';
+    raw.difficulty === 'ww2' || campIdStr.startsWith('ww2_') || Number(raw.year) < 2000
+      ? 'ww2'
+      : raw.difficulty === 'hard' || campIdStr.startsWith('hard_')
+        ? 'hard'
+        : 'normal';
 
   const restored: SimulationState = {
     playerId: Number(raw.playerId),

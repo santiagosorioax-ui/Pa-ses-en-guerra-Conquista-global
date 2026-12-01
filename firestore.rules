@@ -84,7 +84,7 @@ service cloud.firestore {
         && data.dateLabel.size() <= 32
         && data.day is int && data.day >= 1 && data.day <= 30
         && data.month is int && data.month >= 1 && data.month <= 12
-        && data.year is int && data.year >= 2026 && data.year <= 9999
+        && data.year is int && data.year >= 1939 && data.year <= 9999
         && data.elapsedSeconds is int && data.elapsedSeconds >= 0
         && data.money is int && data.money >= 0
         && data.netIncome is int
@@ -125,7 +125,7 @@ service cloud.firestore {
         && data.playerId is int && data.playerId >= 0 && data.playerId < 195
         && data.day is int && data.day >= 1 && data.day <= 30
         && data.month is int && data.month >= 1 && data.month <= 12
-        && data.year is int && data.year >= 2026 && data.year <= 9999
+        && data.year is int && data.year >= 1939 && data.year <= 9999
         && data.totalDays is int && data.totalDays >= 0
         && data.elapsedSeconds is int && data.elapsedSeconds >= 0
         && (data.globalStability is int || data.globalStability is float)

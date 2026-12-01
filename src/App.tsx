@@ -1097,7 +1097,9 @@ export default function App() {
     const sim = createSimulation(countryId, { difficulty: selectedDifficulty });
     simRef.current = sim;
     lastOutcomeRef.current = 'none';
-    activeCampaignIdRef.current = `${selectedDifficulty === 'hard' ? 'hard' : 'camp'}_${Date.now()}`;
+    activeCampaignIdRef.current = `${
+      selectedDifficulty === 'hard' ? 'hard' : selectedDifficulty === 'ww2' ? 'ww2' : 'camp'
+    }_${Date.now()}`;
     setSelectedId(countryId);
     setDrawerTab('manage');
     setMobileDrawerOpen(false);
@@ -1879,13 +1881,23 @@ export default function App() {
       map.set(cloud.campaignId, {
         ...cloud,
         storageSource: 'cloud',
-        difficulty: cloud.campaignId.startsWith('hard_') ? 'hard' : 'normal',
+        difficulty:
+          cloud.campaignId.startsWith('ww2_') || cloud.year < 2000
+            ? 'ww2'
+            : cloud.campaignId.startsWith('hard_')
+              ? 'hard'
+              : 'normal',
       });
     }
 
     for (const local of localCampaigns) {
       const existingCloud = map.get(local.campaignId);
-      const difficulty: GameDifficulty = local.campaignId.startsWith('hard_') ? 'hard' : 'normal';
+      const difficulty: GameDifficulty =
+        local.campaignId.startsWith('ww2_') || local.year < 2000
+          ? 'ww2'
+          : local.campaignId.startsWith('hard_')
+            ? 'hard'
+            : 'normal';
       if (!existingCloud) {
         map.set(local.campaignId, {
           ...local,

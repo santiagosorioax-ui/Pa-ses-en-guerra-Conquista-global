@@ -277,7 +277,11 @@ export function renderStaticPreviewToBuffer(
   mapData: WorldMapData,
   selectedId: number | null,
   hoveredId: number | null,
-  targetCanvas: HTMLCanvasElement
+  targetCanvas: HTMLCanvasElement,
+  options?: {
+    ownerGridOverride?: Int16Array;
+    selectableIds?: Set<number>;
+  }
 ) {
   targetCanvas.width = MAP_W;
   targetCanvas.height = MAP_H;
@@ -287,7 +291,9 @@ export function renderStaticPreviewToBuffer(
   ctx.imageSmoothingQuality = 'high';
   const img = ctx.createImageData(MAP_W, MAP_H);
   const buf = new Uint32Array(img.data.buffer);
-  const { ownerGrid, oceanBand, terrainShade, countryColors } = mapData;
+  const ownerGrid = options?.ownerGridOverride ?? mapData.ownerGrid;
+  const selectableIds = options?.selectableIds;
+  const { oceanBand, terrainShade, countryColors } = mapData;
 
   for (let y = 0; y < MAP_H; y++) {
     const row = y * MAP_W;
@@ -303,10 +309,18 @@ export function renderStaticPreviewToBuffer(
         continue;
       }
 
+      const isNonSelectable = Boolean(selectableIds && !selectableIds.has(owner));
       const base = countryColors[owner];
       let r = base[0] + terrainShade[idx];
       let g = base[1] + terrainShade[idx];
       let b = base[2] + terrainShade[idx];
+
+      if (isNonSelectable) {
+        const luma = Math.round(r * 0.3 + g * 0.59 + b * 0.11);
+        r = Math.round(luma * 0.48 + 26);
+        g = Math.round(luma * 0.5 + 30);
+        b = Math.round(luma * 0.52 + 36);
+      }
 
       const left = x > 0 ? ownerGrid[idx - 1] : -1;
       const right = x + 1 < MAP_W ? ownerGrid[idx + 1] : -1;
@@ -326,7 +340,7 @@ export function renderStaticPreviewToBuffer(
           r = 253;
           g = 224;
           b = 71;
-        } else if (owner === hoveredId && isEdge) {
+        } else if (owner === hoveredId && isEdge && !isNonSelectable) {
           r = Math.min(255, r + 65);
           g = Math.min(255, g + 65);
           b = Math.min(255, b + 65);
@@ -335,7 +349,7 @@ export function renderStaticPreviewToBuffer(
           g = Math.round(g * 0.65);
           b = Math.round(b * 0.65);
         }
-      } else if (owner === hoveredId) {
+      } else if (owner === hoveredId && !isNonSelectable) {
         r += 22;
         g += 22;
         b += 22;

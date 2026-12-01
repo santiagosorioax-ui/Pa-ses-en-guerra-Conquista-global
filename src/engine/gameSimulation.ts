@@ -14,6 +14,15 @@ import {
   type HistoricalEventTemplate,
 } from '../data/historicalEvents';
 import {
+  WW2_INITIAL_ALLIANCES_1939,
+  WW2_INITIAL_TRUCES_1939,
+  WW2_INITIAL_WARS_1939,
+  WW2_KEY_RELATIONS_1939,
+  buildWw2OwnerGridAndCounts,
+  getWw2CountryConfigById,
+  isWw2PlayableCountryId,
+} from '../data/ww2Scenario1939';
+import {
   MAP_H,
   MAP_W,
   TERRAIN_DESERT,
@@ -260,7 +269,7 @@ export interface HumanDiplomaticOffer {
   type: 'alliance' | 'peace' | 'alliance_help';
 }
 
-export type GameDifficulty = 'normal' | 'hard';
+export type GameDifficulty = 'normal' | 'hard' | 'ww2';
 
 export interface SimulationState {
   playerId: number;
@@ -437,6 +446,35 @@ export function computeInitialArmy(
     return Math.round(HARD_MIN_INITIAL_ARMY + t * (HARD_MAX_INITIAL_ARMY - HARD_MIN_INITIAL_ARMY));
   }
   return Math.round(MIN_INITIAL_ARMY + t * (MAX_INITIAL_ARMY - MIN_INITIAL_ARMY));
+}
+
+export function getInitialCountryPreviewStats(
+  seed: CountrySeed,
+  difficulty: GameDifficulty,
+  ww2PixelCount?: number
+): { money: number; army: number; displayName: string; pixels?: number } {
+  if (difficulty === 'ww2') {
+    const cfg = getWw2CountryConfigById(seed.id);
+    if (cfg) {
+      return {
+        money: cfg.startMoney,
+        army: cfg.startArmy,
+        displayName: cfg.historicalName,
+        ...(typeof ww2PixelCount === 'number' ? { pixels: ww2PixelCount } : {}),
+      };
+    }
+    return {
+      money: Math.round(computeInitialMoney(seed.gdp, seed.military, 'normal') * 0.6),
+      army: Math.round(computeInitialArmy(seed.military, 'normal') * 0.45),
+      displayName: seed.name,
+      ...(typeof ww2PixelCount === 'number' ? { pixels: ww2PixelCount } : {}),
+    };
+  }
+  return {
+    money: computeInitialMoney(seed.gdp, seed.military, difficulty),
+    army: computeInitialArmy(seed.military, difficulty),
+    displayName: seed.name,
+  };
 }
 
 export function getCountryName(c: CountryState | undefined | null): string {
@@ -798,14 +836,81 @@ export function createSimulation(
 ): SimulationState {
   const difficulty: GameDifficulty = options?.isMultiplayer ? 'normal' : (options?.difficulty ?? 'normal');
   const isHard = difficulty === 'hard';
-  const mapData = buildWorldMapData();
-  const ownerGrid = new Int16Array(mapData.ownerGrid);
+  const isWw2 = difficulty === 'ww2';
+  const baseMapData = buildWorldMapData();
+  const mapData: WorldMapData = {
+    ...baseMapData,
+    landNeighbors: baseMapData.landNeighbors.map((s) => new Set(s)),
+    navalNeighbors: baseMapData.navalNeighbors.map((s) => new Set(s)),
+  };
+
+  let ownerGrid: Int16Array;
+  let startingPixelCounts: Int32Array;
+  if (isWw2) {
+    const ww2Map = buildWw2OwnerGridAndCounts(baseMapData);
+    ownerGrid = ww2Map.ownerGrid;
+    startingPixelCounts = ww2Map.pixelCounts;
+    for (let i = 0; i < N_COUNTRIES; i++) {
+      mapData.landNeighbors[i].clear();
+    }
+    for (let y = 0; y < MAP_H; y++) {
+      const row = y * MAP_W;
+      for (let x = 0; x < MAP_W; x++) {
+        const id = ownerGrid[row + x];
+        if (id < 0) continue;
+        if (x + 1 < MAP_W) {
+          const r = ownerGrid[row + x + 1];
+          if (r >= 0 && r !== id) {
+            mapData.landNeighbors[id].add(r);
+            mapData.landNeighbors[r].add(id);
+          }
+        }
+        if (y + 1 < MAP_H) {
+          const d = ownerGrid[row + x + MAP_W];
+          if (d >= 0 && d !== id) {
+            mapData.landNeighbors[id].add(d);
+            mapData.landNeighbors[d].add(id);
+          }
+        }
+      }
+    }
+  } else {
+    ownerGrid = new Int16Array(baseMapData.ownerGrid);
+    startingPixelCounts = baseMapData.initialPixelCounts;
+  }
 
   const countries: CountryState[] = COUNTRIES_195.map((seed) => {
-    const px = mapData.initialPixelCounts[seed.id];
+    const px = startingPixelCounts[seed.id];
+    const ww2Cfg = isWw2 ? getWw2CountryConfigById(seed.id) : undefined;
     const baseMoney = computeInitialMoney(seed.gdp, seed.military, difficulty);
-    const startMoney = isHard && seed.id !== playerId ? Math.round(baseMoney * 1.25) : baseMoney;
-    const startArmy = computeInitialArmy(seed.military, difficulty);
+    const startMoney = isWw2
+      ? ww2Cfg
+        ? ww2Cfg.startMoney
+        : Math.round(baseMoney * 0.6)
+      : isHard && seed.id !== playerId
+        ? Math.round(baseMoney * 1.25)
+        : baseMoney;
+    const startArmy = isWw2
+      ? ww2Cfg
+        ? ww2Cfg.startArmy
+        : px > 0
+          ? Math.round(computeInitialArmy(seed.military, 'normal') * 0.45)
+          : 0
+      : computeInitialArmy(seed.military, difficulty);
+    const startGoldMines = isWw2
+      ? ww2Cfg
+        ? ww2Cfg.startGoldMines
+        : px > 0
+          ? Math.max(1, Math.min(2, Math.round(Math.sqrt(seed.gdp) / 36)))
+          : 0
+      : Math.max(1, Math.min(5, Math.round(Math.sqrt(seed.gdp) / 28) + 1));
+    const startCities = isWw2
+      ? ww2Cfg
+        ? ww2Cfg.startCities
+        : px > 0
+          ? Math.max(1, Math.min(2, Math.round(Math.sqrt(seed.popM) / 4.2)))
+          : 0
+      : Math.max(1, Math.min(6, Math.round(Math.sqrt(seed.popM) / 3.0) + 1));
 
     return {
       id: seed.id,
@@ -816,12 +921,12 @@ export function createSimulation(
       capitalX: mapData.capitalX[seed.id],
       capitalY: mapData.capitalY[seed.id],
       capitalLostPenaltyDone: false,
-      money: startMoney,
+      money: px > 0 ? startMoney : 0,
       netIncome: 0,
       monthlyIncomeBonus: 0,
-      army: startArmy,
-      goldMines: Math.max(1, Math.min(5, Math.round(Math.sqrt(seed.gdp) / 28) + 1)),
-      cities: Math.max(1, Math.min(6, Math.round(Math.sqrt(seed.popM) / 3.0) + 1)),
+      army: px > 0 ? startArmy : 0,
+      goldMines: startGoldMines,
+      cities: startCities,
       goldMinePurchases: 0,
       cityPurchases: 0,
       goldMinesBuiltThisMonth: 0,
@@ -831,20 +936,24 @@ export function createSimulation(
       antiNukes: [],
       barracks: [],
       aggressiveExpansion: 0,
-      aiDoctrine: isHard
-        ? seed.id % 5 === 0
-          ? 'diplomatic'
-          : 'expansionist'
-        : seed.military >= 65 && seed.id % 3 !== 0
-          ? 'expansionist'
-          : 'diplomatic',
+      aiDoctrine: isWw2
+        ? ww2Cfg
+          ? ww2Cfg.aiDoctrine
+          : 'diplomatic'
+        : isHard
+          ? seed.id % 5 === 0
+            ? 'diplomatic'
+            : 'expansionist'
+          : seed.military >= 65 && seed.id % 3 !== 0
+            ? 'expansionist'
+            : 'diplomatic',
       color: mapData.countryColors[seed.id],
       bboxMinX: MAP_W - 1,
       bboxMaxX: 0,
       bboxMinY: MAP_H - 1,
       bboxMaxY: 0,
       annexedById: null,
-      customName: null,
+      customName: ww2Cfg ? ww2Cfg.historicalName : null,
       completedFocusIds: [],
       focusIncomeBonus: 0,
       focusArmyCapBonus: 0,
@@ -852,7 +961,7 @@ export function createSimulation(
       nukeCooldownDays: 0,
       lastNukeStrike: null,
       rebelUnrest: 0,
-      militaryDoctrine: 'none',
+      militaryDoctrine: ww2Cfg ? ww2Cfg.doctrine : 'none',
       antiNukeSabotagedUntilDay: 0,
       embargoUntilDay: 0,
     };
@@ -877,7 +986,48 @@ export function createSimulation(
   const truceMonths = new Int16Array(N_COUNTRIES * N_COUNTRIES);
   const iso2ToId = new Map<string, number>(COUNTRIES_195.map((c) => [c.iso2, c.id]));
 
-  if (isHard) {
+  if (isWw2) {
+    relations.fill(54);
+    for (let i = 0; i < N_COUNTRIES; i++) {
+      const cfgI = getWw2CountryConfigById(i);
+      if (!cfgI) continue;
+      for (let j = i + 1; j < N_COUNTRIES; j++) {
+        const cfgJ = getWw2CountryConfigById(j);
+        if (!cfgJ) continue;
+        let val = 50;
+        if (cfgI.faction === cfgJ.faction && cfgI.faction !== 'neutral_key') {
+          val = 76;
+        } else if (
+          (cfgI.faction === 'axis' && cfgJ.faction === 'allies') ||
+          (cfgI.faction === 'allies' && cfgJ.faction === 'axis')
+        ) {
+          val = 18;
+        } else if (
+          (cfgI.faction === 'comintern' && cfgJ.faction === 'axis') ||
+          (cfgI.faction === 'axis' && cfgJ.faction === 'comintern')
+        ) {
+          val = 34;
+        } else if (
+          (cfgI.faction === 'comintern' && cfgJ.faction === 'allies') ||
+          (cfgI.faction === 'allies' && cfgJ.faction === 'comintern')
+        ) {
+          val = 40;
+        }
+        relations[idxPair(i, j)] = val;
+        relations[idxPair(j, i)] = val;
+      }
+    }
+
+    for (const [isoA, isoB, score] of WW2_KEY_RELATIONS_1939) {
+      const a = iso2ToId.get(isoA);
+      const b = iso2ToId.get(isoB);
+      if (a !== undefined && b !== undefined) {
+        const val = Math.max(1, Math.min(100, score));
+        relations[idxPair(a, b)] = val;
+        relations[idxPair(b, a)] = val;
+      }
+    }
+  } else if (isHard) {
     // Modo Difícil: todos los países comienzan con relaciones completamente neutrales (50/100)
     relations.fill(50);
   } else {
@@ -974,12 +1124,12 @@ export function createSimulation(
     humanPlayers,
     diplomaticOffers: [],
     day: 1,
-    month: 1,
-    year: 2026,
+    month: isWw2 ? 9 : 1,
+    year: isWw2 ? 1939 : 2026,
     totalDays: 0,
     elapsedSeconds: 0,
-    globalStability: isHard ? 66 : 76,
-    globalTension: isHard ? 38 : 24,
+    globalStability: isWw2 ? 42 : isHard ? 66 : 76,
+    globalTension: isWw2 ? 88 : isHard ? 38 : 24,
     countries,
     ownerGrid,
     mapData,
@@ -1011,8 +1161,76 @@ export function createSimulation(
     timelapseFrames: [],
   };
 
-  // Seed a few initial realistic alliances only in Normal Mode
-  if (!isHard) {
+  if (isWw2) {
+    // Historical Sept 1, 1939 Alliances
+    for (const [isoA, isoB] of WW2_INITIAL_ALLIANCES_1939) {
+      const a = iso2ToId.get(isoA);
+      const b = iso2ToId.get(isoB);
+      if (a !== undefined && b !== undefined && countries[a].alive && countries[b].alive) {
+        setTreatyFlag(sim, a, b, TREATY_ALLIANCE, true);
+        relations[idxPair(a, b)] = Math.max(relations[idxPair(a, b)], 86);
+        relations[idxPair(b, a)] = Math.max(relations[idxPair(b, a)], 86);
+      }
+    }
+
+    // Historical Non-Aggression Truces (Molotov-Ribbentrop Pact, etc.)
+    for (const [isoA, isoB, months] of WW2_INITIAL_TRUCES_1939) {
+      const a = iso2ToId.get(isoA);
+      const b = iso2ToId.get(isoB);
+      if (a !== undefined && b !== undefined) {
+        truceMonths[idxPair(a, b)] = months;
+        truceMonths[idxPair(b, a)] = months;
+      }
+    }
+
+    // Historical Opening Wars (Sept 1, 1939: Invasion of Poland + Second Sino-Japanese War)
+    for (const [isoA, isoB] of WW2_INITIAL_WARS_1939) {
+      const a = iso2ToId.get(isoA);
+      const b = iso2ToId.get(isoB);
+      if (a !== undefined && b !== undefined && countries[a].alive && countries[b].alive) {
+        setTreatyFlag(sim, a, b, TREATY_ALLIANCE, false);
+        setTreatyFlag(sim, a, b, TREATY_WAR, true);
+        relations[idxPair(a, b)] = 8;
+        relations[idxPair(b, a)] = 8;
+        sim.wars.push({ a, b, startTotalDays: 0 });
+      }
+    }
+
+    // Seed starting Ports, Defenses (Maginot / Mannerheim / Borders), and Barracks for WWII powers
+    for (const c of countries) {
+      if (!c.alive) continue;
+      const cfg = getWw2CountryConfigById(c.id);
+      if (!cfg) continue;
+
+      if (cfg.startPorts > 0) {
+        const cands = getCoastalCandidates(sim, c.id);
+        if (cands.length > 0) {
+          const portCount = Math.min(cfg.startPorts, cands.length);
+          for (let k = 0; k < portCount; k++) {
+            const pick = cands[Math.floor(((k + 0.5) / portCount) * cands.length)];
+            if (!c.ports.some((p) => Math.hypot(p.x - pick.x, p.y - pick.y) < 12)) {
+              c.ports.push(pick);
+            }
+          }
+        }
+      }
+
+      for (let d = 0; d < cfg.startDefenses; d++) {
+        const spot = pickStrategicBuildSpot(sim, c, c.defenses, 10, true);
+        if (spot) {
+          c.defenses.push({ x: spot.x, y: spot.y, radius: DEFENSE_RADIUS });
+        }
+      }
+
+      for (let b = 0; b < cfg.startBarracks; b++) {
+        const spot = pickStrategicBuildSpot(sim, c, c.barracks, 14, false);
+        if (spot) {
+          c.barracks.push({ x: spot.x, y: spot.y, radius: BARRACKS_RADIUS });
+        }
+      }
+    }
+  } else if (!isHard) {
+    // Seed a few initial realistic alliances only in Normal Mode
     const seedAlliance = (isoA: string, isoB: string, relBoost: number) => {
       const a = iso2ToId.get(isoA);
       const b = iso2ToId.get(isoB);
@@ -1029,13 +1247,15 @@ export function createSimulation(
     seedAlliance('SA', 'AE', 15);
   }
 
-  // Give major maritime powers 1 starting port so naval trade routes & warfare can happen organically
-  for (const iso of ['US', 'GB', 'FR', 'ES', 'JP', 'CN', 'BR', 'AU']) {
-    const cid = iso2ToId.get(iso);
-    if (cid !== undefined) {
-      const cands = getCoastalCandidates(sim, cid);
-      if (cands.length > 0) {
-        countries[cid].ports.push(cands[Math.floor(cands.length / 2)]);
+  if (!isWw2) {
+    // Give major maritime powers 1 starting port so naval trade routes & warfare can happen organically
+    for (const iso of ['US', 'GB', 'FR', 'ES', 'JP', 'CN', 'BR', 'AU']) {
+      const cid = iso2ToId.get(iso);
+      if (cid !== undefined) {
+        const cands = getCoastalCandidates(sim, cid);
+        if (cands.length > 0) {
+          countries[cid].ports.push(cands[Math.floor(cands.length / 2)]);
+        }
       }
     }
   }
@@ -1057,9 +1277,11 @@ export function createSimulation(
     'event',
     sim.isMultiplayer
       ? `¡Partida Online iniciada! Conquista los 195 países para ganar.`
-      : isHard
-        ? `¡MODO DIFÍCIL iniciado al mando de ${getCountryName(countries[playerId])}! Relaciones neutrales y potencias letales.`
-        : `Campaña iniciada al mando de ${getCountryName(countries[playerId])}.`,
+      : isWw2
+        ? `1 Sep 1939 — Estalla la Segunda Guerra Mundial al mando de ${getCountryName(countries[playerId])}. Alemania invade Polonia; Reino Unido y Francia entran en guerra mientras Japón combate en China.`
+        : isHard
+          ? `¡MODO DIFÍCIL iniciado al mando de ${getCountryName(countries[playerId])}! Relaciones neutrales y potencias letales.`
+          : `Campaña iniciada al mando de ${getCountryName(countries[playerId])}.`,
     playerId
   );
   recordTimelapseSnapshot(sim, `Inicio de la campaña (${getCountryName(p)})`, 'start');
@@ -3774,7 +3996,8 @@ function processFrontlineBattles(sim: SimulationState) {
       const player = sim.countries[sim.playerId];
       let totalLand = 0;
       for (const c of sim.countries) totalLand += c.pixels;
-      if (totalLand > 0 && player.pixels / totalLand >= 0.35) {
+      const victoryShare = sim.difficulty === 'ww2' ? 0.5 : 0.35;
+      if (totalLand > 0 && player.pixels / totalLand >= victoryShare) {
         sim.outcome = 'victory';
         sim.winnerCountryId = sim.playerId;
         recordTimelapseSnapshot(
@@ -3894,6 +4117,9 @@ function runAiAgentDecision(sim: SimulationState, c: CountryState) {
   if (!c.alive || c.id === sim.playerId) return;
 
   const isHard = sim.difficulty === 'hard';
+  const isWw2 = sim.difficulty === 'ww2';
+  const isWw2Major = isWw2 && isWw2PlayableCountryId(c.id);
+  const isWw2Minor = isWw2 && !isWw2Major;
   const enemies = getEnemies(sim, c.id);
   const atWar = enemies.length > 0;
   const armyCap = getArmyCap(c, sim.difficulty);
@@ -3902,10 +4128,45 @@ function runAiAgentDecision(sim: SimulationState, c: CountryState) {
   const antiNukeCost = getAntiNukeCost(sim.difficulty);
   const barracksCost = getBarracksCost(sim.difficulty);
 
+  // In WWII 1939 mode, non-influential minor neutral countries stay passive in the background
+  // (they only defend themselves if invaded and never start random world wars).
+  if (isWw2Minor) {
+    if (atWar) {
+      let recruits = 0;
+      while (recruits < 2 && c.army < armyCap && c.money >= recruitCost) {
+        c.money -= recruitCost;
+        c.army = Math.min(armyCap, c.army + recruitAmount);
+        recruits++;
+      }
+      for (const eid of enemies) {
+        const war = sim.wars.find(
+          (w) => (w.a === c.id && w.b === eid) || (w.a === eid && w.b === c.id)
+        );
+        if (!war) continue;
+        const duration = sim.totalDays - war.startTotalDays;
+        const enemy = sim.countries[eid];
+        if (duration > 90 && (c.pixels < c.initialPixels * 0.7 || c.army < enemy.army * 0.6) && Math.random() < 0.4) {
+          if (eid === sim.playerId) {
+            if (!sim.pendingProposal) {
+              sim.pendingProposal = { id: sim.nextIdCounter++, fromId: c.id, type: 'peace' };
+            }
+          } else {
+            makePeace(sim, c.id, eid);
+          }
+          return;
+        }
+      }
+    } else if (c.defenses.length < 1 && c.money >= DEFENSE_COST * 2 && Math.random() < 0.06) {
+      const spot = pickStrategicBuildSpot(sim, c, c.defenses, 10, true);
+      if (spot) buildDefenseAt(sim, c.id, spot.x, spot.y);
+    }
+    return;
+  }
+
   // 1. Nuclear strike & military / economic infrastructure
   if (atWar) {
     // 1a. Autonomous AI Nuclear Strike decision when at war and nuclear-capable
-    const minNukeDay = isHard ? 35 : 150;
+    const minNukeDay = isHard ? 35 : isWw2 ? 540 : 150;
     if (
       (c.nukeCooldownDays ?? 0) <= 0 &&
       c.money >= getNukeCost(sim, c.id) &&
@@ -3954,7 +4215,7 @@ function runAiAgentDecision(sim: SimulationState, c: CountryState) {
       }
     }
 
-    const maxRecruits = isHard ? 10 : 3;
+    const maxRecruits = isHard ? 10 : isWw2Major ? 6 : 3;
     let recruits = 0;
     while (recruits < maxRecruits && c.army < armyCap && c.money >= recruitCost) {
       c.money -= recruitCost;
@@ -3963,8 +4224,8 @@ function runAiAgentDecision(sim: SimulationState, c: CountryState) {
     }
   }
 
-  // Economy & Fortifications (Hard Mode AI also develops & fortifies during war!)
-  if (!atWar || isHard) {
+  // Economy & Fortifications (Hard Mode & WWII major powers also develop & fortify during war!)
+  if (!atWar || isHard || isWw2Major) {
     const cityCost = getCityCost(c, sim.difficulty);
     const mineCost = getGoldMineCost(c, sim.difficulty);
 
@@ -4044,9 +4305,9 @@ function runAiAgentDecision(sim: SimulationState, c: CountryState) {
       }
     }
 
-    // Ports in Hard Mode for naval power projection
+    // Ports in Hard Mode & WWII major powers for naval power projection
     if (
-      isHard &&
+      (isHard || isWw2Major) &&
       c.ports.length < 3 &&
       c.money >= PORT_COST + 600 &&
       hasCoast(sim, c.id) &&
@@ -4104,7 +4365,13 @@ function runAiAgentDecision(sim: SimulationState, c: CountryState) {
   }
 
   // 3. Autonomous Alliances & Wars (never attacking allies)
-  const candidates = getAiCandidates(sim, c);
+  let candidates = getAiCandidates(sim, c);
+  if (isWw2Major) {
+    const ww2MajorCandidates = candidates.filter((cid) => isWw2PlayableCountryId(cid));
+    if (ww2MajorCandidates.length > 0 && Math.random() < 0.9) {
+      candidates = ww2MajorCandidates;
+    }
+  }
   if (candidates.length === 0) return;
 
   // Hard Mode AI intelligently selects the best tactical target (vulnerable neighbor, player hegemon, or strong ally candidate)
@@ -4202,7 +4469,7 @@ function runAiAgentDecision(sim: SimulationState, c: CountryState) {
   const currentMonthKey = sim.year * 12 + sim.month;
   const ratio = c.army / Math.max(1, target.army);
   const canReachNaval =
-    isHard && !isLandNeighbor && c.ports.length > 0 && canReachToAttack(sim, c.id, targetId).ok;
+    (isHard || isWw2Major) && !isLandNeighbor && c.ports.length > 0 && canReachToAttack(sim, c.id, targetId).ok;
 
   if (isHard) {
     const canAttackHard =
@@ -4225,6 +4492,26 @@ function runAiAgentDecision(sim: SimulationState, c: CountryState) {
       ratio >= (targetIsBusy ? 0.85 : 0.96) &&
       Math.random() < 0.52
     ) {
+      const res = declareWar(sim, c.id, targetId);
+      if (res.ok) {
+        sim.lastAiWarMonth = currentMonthKey;
+      }
+    }
+    return;
+  }
+
+  if (isWw2Major) {
+    // World War II major powers actively escalate the historical conflict against hostile rivals
+    const targetIsMajor = isWw2PlayableCountryId(targetId);
+    const canAttackWw2 =
+      targetIsMajor &&
+      sim.wars.length < 22 &&
+      enemies.length < 3 &&
+      (isLandNeighbor || canReachNaval) &&
+      sim.truceMonths[idxPair(c.id, targetId)] <= 0 &&
+      !hasTreaty(sim, c.id, targetId, TREATY_ALLIANCE);
+
+    if (canAttackWw2 && newRel <= 34 && ratio >= 0.92 && Math.random() < 0.36) {
       const res = declareWar(sim, c.id, targetId);
       if (res.ok) {
         sim.lastAiWarMonth = currentMonthKey;

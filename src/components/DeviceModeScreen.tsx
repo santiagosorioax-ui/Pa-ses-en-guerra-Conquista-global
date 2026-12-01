@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Shield,
   Skull,
+  Swords,
 } from 'lucide-react';
 import { COUNTRIES_195 } from '../data/countries195';
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -312,7 +313,7 @@ export function DeviceModeScreen({
 
       <main className="flex-1 flex items-center justify-center p-4 sm:p-8">
         {choosingDifficulty ? (
-          <div className="w-full max-w-2xl space-y-5">
+          <div className="w-full max-w-5xl space-y-5">
             <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
@@ -333,10 +334,10 @@ export function DeviceModeScreen({
 
             <div className="text-center space-y-1.5">
               <h2 className="text-xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Elige la Dificultad
+                Elige el Modo de Juego
               </h2>
-              <p className="text-xs sm:text-sm text-slate-400 max-w-lg mx-auto">
-                Selecciona entre la campaña clásica o el desafío extremo del Modo Difícil.
+              <p className="text-xs sm:text-sm text-slate-400 max-w-xl mx-auto">
+                Selecciona entre la campaña clásica, el desafío extremo del Modo Difícil o el escenario histórico de la Segunda Guerra Mundial (1939).
               </p>
             </div>
 
@@ -353,7 +354,7 @@ export function DeviceModeScreen({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
               {/* Modo Normal */}
               <button
                 type="button"
@@ -487,6 +488,59 @@ export function DeviceModeScreen({
                   />
                 )}
               </button>
+
+              {/* Modo Segunda Guerra Mundial (1939) */}
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playSelectCountry();
+                  onStartPlay('ww2');
+                }}
+                className="group text-left bg-[#101C1A] hover:bg-[#152623] border border-emerald-500/75 hover:border-amber-400 p-5 sm:p-6 transition-colors cursor-pointer flex flex-col justify-between gap-4 min-h-[255px]"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="w-12 h-12 bg-emerald-500/15 border border-emerald-400/50 flex items-center justify-center text-emerald-300">
+                      <Swords className="w-6 h-6" />
+                    </div>
+                    <span className="px-2 py-0.5 bg-amber-500/20 border border-amber-400/70 text-[10px] font-mono-num font-bold text-amber-300 uppercase">
+                      1939 · Histórico
+                    </span>
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xl font-extrabold text-emerald-100 group-hover:text-amber-300 transition-colors">
+                        II Guerra Mundial
+                      </span>
+                      <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 bg-amber-500/15 border border-amber-400/70 text-amber-300 uppercase tracking-wider">
+                        BETA
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs sm:text-sm text-slate-300 leading-relaxed">
+                      Comienza el 1 de septiembre de 1939 con las fronteras e imperios de la época. Elige solo entre las potencias que marcaron la guerra.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 pt-1 text-[10px] font-mono-num text-emerald-100/90">
+                    <div className="bg-[#0B121E]/90 border border-emerald-950/90 px-2 py-1">
+                      Año inicial: 1939
+                    </div>
+                    <div className="bg-[#0B121E]/90 border border-emerald-950/90 px-2 py-1">
+                      26 potencias jugables
+                    </div>
+                    <div className="bg-[#0B121E]/90 border border-emerald-950/90 px-2 py-1">
+                      Imperios y colonias
+                    </div>
+                    <div className="bg-[#0B121E]/90 border border-emerald-950/90 px-2 py-1">
+                      Eje · Aliados · URSS
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-2.5 border-t border-emerald-950/80 flex items-center justify-between text-xs font-bold text-emerald-300 group-hover:text-amber-300 transition-colors">
+                  <span>1 Sep 1939 · Desbloqueado</span>
+                  <span>Entrar →</span>
+                </div>
+              </button>
             </div>
           </div>
         ) : (
@@ -540,6 +594,11 @@ export function DeviceModeScreen({
                         {lastCampaign.difficulty === 'hard' && (
                           <span className="text-[9px] font-mono-num font-bold px-1.5 py-0.5 bg-red-950/90 border border-red-500/70 text-red-300 uppercase">
                             Difícil
+                          </span>
+                        )}
+                        {lastCampaign.difficulty === 'ww2' && (
+                          <span className="text-[9px] font-mono-num font-bold px-1.5 py-0.5 bg-emerald-950/90 border border-amber-400/70 text-amber-300 uppercase">
+                            II GM · 1939
                           </span>
                         )}
                         <span className="inline-flex items-center gap-1 text-[10px] font-mono-num px-1.5 py-0.5 bg-[#0B121E] border border-slate-700 text-slate-300">
@@ -605,13 +664,13 @@ export function DeviceModeScreen({
                       Jugar
                     </div>
                     <p className="mt-1 text-xs sm:text-sm text-slate-300 leading-relaxed">
-                      Elige Modo Normal o Modo Difícil, comanda cualquier país del mundo y conquista el mapa.
+                      Elige Modo Normal, Modo Difícil o II Guerra Mundial (1939), comanda tu nación y conquista el mapa.
                     </p>
                   </div>
                 </div>
 
                 <div className="pt-2.5 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-amber-400">
-                  <span>Normal · Difícil</span>
+                  <span>Normal · Difícil · 1939</span>
                   <span>Entrar →</span>
                 </div>
               </button>
