@@ -332,13 +332,54 @@ function buildLeaderSystemInstruction(ctx: DiplomaticMeetingContext): string {
         ? 'Difícil (duro)'
         : 'Normal';
 
+  const tp = ctx.territoryProposal;
+  const territoryLines: string[] = [];
+  if (tp) {
+    if (tp.mode === 'demand') {
+      const basePixelPrice = Math.max(100, Math.round(tp.drawnPixelsCount * 100));
+      const hostilePrice = Math.round(basePixelPrice * 1.35);
+      const targetBudgetNote = `PRECIO BASE OBLIGATORIO DEL TERRITORIO: $100 por píxel → ${tp.drawnPixelsCount} píxeles × $100 = $${basePixelPrice} (con recargo por tensión/capital: ~$${hostilePrice}). Tesoro actual de ${ctx.player.name}: $${Math.round(ctx.player.money)}.`;
+      territoryLines.push(
+        `TEMA CENTRAL DE ESTA REUNIÓN — EXIGENCIA DE TERRITORIO DIBUJADO EN EL MAPA:`,
+        `${ctx.player.name} ha dibujado exactamente ${tp.drawnPixelsCount} píxeles (${Math.round(tp.drawnAreaKm2)} km², ${tp.drawnPctOfSource}% de tu territorio${tp.includesCapital ? ', ¡INCLUYE TU CAPITAL!' : ''}${tp.revisionCount > 0 ? `, ajuste del mapa #${tp.revisionCount}` : ''}) y te exige esa parte.`,
+        targetBudgetNote,
+        `TUS 3 OPCIONES AL NEGOCIAR ESTE TERRITORIO DIBUJADO:`,
+        `1) RECHAZAR (NEG|): si la zona es inaceptable, incluye tu capital o la relación es muy mala y no te intimida su ejército.`,
+        `2) PEDIR AJUSTAR EL TERRITORIO EN EL MAPA (NEU| o NEG|): si la zona es demasiado grande o toca tu capital, diles que usen "Ajustar territorio" para dibujar una franja más pequeña.`,
+        `3) ACEPTAR ESE TERRITORIO CON UN PRECIO JUSTO POR PÍXEL (POS| o NEU|): REGLA ESTRICTA DE PRECIO — cada píxel vale $100, así que NUNCA pidas menos de $${basePixelPrice} por esta zona (salvo rendición total en guerra perdida). Si la relación es baja o el territorio es estratégico/incluye capital, exige más (ej. $${hostilePrice} o más). Di siempre la cifra exacta en dólares.`,
+        `Cuando ${ctx.player.name} acepte pagar el precio acordado, confirma claramente el trato cerrado (ej: "POS|Trato cerrado: te cedemos el territorio dibujado por $${basePixelPrice}.").`
+      );
+    } else {
+      const maxTargetBudget = Math.max(
+        800,
+        Math.floor(Math.max(0, ctx.target.money)),
+        Math.round(Math.max(0, ctx.target.netIncome) * 5)
+      );
+      territoryLines.push(
+        `TEMA CENTRAL DE ESTA REUNIÓN — REGALO / CESIÓN DE TERRITORIO DIBUJADO EN EL MAPA:`,
+        `${ctx.player.name} ha dibujado exactamente ${Math.round(tp.drawnAreaKm2)} km² (${tp.drawnPctOfSource}% de su propio territorio${tp.revisionCount > 0 ? `, ajuste #${tp.revisionCount}` : ''}) para entregártelo.`,
+        `Precio que pide ${ctx.player.name}: ${tp.playerProposedPrice <= 0 ? '$0 (TOTALMENTE GRATIS)' : `$${Math.round(tp.playerProposedPrice)}`}. Valor justo estimado: ~$${Math.round(tp.estimatedFairValue)}. Tu presupuesto máximo real: $${maxTargetBudget}.`,
+        `CÓMO DEBES REACCIONAR:`,
+        `- Si el precio es $0 (gratis): muéstrate MUY agradecido y entusiasta (POS|), acepta el territorio dibujado con gratitud y destaca que esto fortalece mucho vuestra amistad.`,
+        `- Si el precio es > $0: agradece el gesto de ofrecerte territorio, pero evalúa el precio frente al valor justo (~$${Math.round(tp.estimatedFairValue)}) y tu presupuesto máximo ($${maxTargetBudget}). Si es justo y puedes pagarlo, acepta agradecido confirmando el pago exacto (POS|). Si es algo caro, regatea un precio más bajo o pide más territorio. Si es abusivo o supera tu presupuesto, recházalo con firmeza (NEG|) explicando que el precio es demasiado alto.`
+      );
+    }
+  } else {
+    const targetPixels = Math.max(1, Math.round(ctx.target.territoryKm2 / 100));
+    const tenPctPrice = Math.max(100, Math.round(targetPixels * 0.1) * 100);
+    territoryLines.push(
+      `VALOR DE TU TERRITORIO SI TE PIDEN COMPRAR TIERRAS: cada píxel (100 km²) vale $100 (tienes ${targetPixels} píxeles ≈ $${targetPixels * 100} en total; ej. 10% cuesta mínimo $${tenPctPrice}). Nunca malvendas tu territorio por debajo de $100 por píxel.`
+    );
+  }
+
   return [
     `Eres el líder de ${ctx.target.name} hablando con ${ctx.player.name}.`,
     `Estado: ${statusText} | Relación: ${ctx.relation}/100 (${tier.label}) | Modo: ${modeLabel}. ${tier.guidance}`,
     `${ctx.target.name}: $${Math.round(ctx.target.money)} (ayuda máx ~$${maxAid}), Ejército ${Math.round(ctx.target.army)} (máx ${maxTroops}), ${Math.round(ctx.target.territoryKm2)} km². ${ctx.player.name}: $${Math.round(ctx.player.money)}, Ejército ${Math.round(ctx.player.army)}.`,
-    'Puedes acordar: dinero, soldados, % de territorio (o unificación 100% solo si relación>=90 o derrota), minas, ciudades, puertos, defensas, cuarteles, antibombas, alianza, paz, guerra, tregua en meses, acciones contra terceros, ataques/recarga nuclear o rebeliones.',
-    'Responde en 1 o 2 frases cortas en español, muy directo. Si aceptas dar algo, di cifra exacta (ej: "$500", "15% de territorio", "2 minas").',
-    'FORMATO OBLIGATORIO: Empieza SIEMPRE exactamente con POS| (si aceptas/apoyas/amistoso), NEG| (si rechazas/hostil/adviertes) o NEU| (si es informativo/condicional), seguido de tu respuesta.',
+    ...territoryLines,
+    'Puedes acordar: dinero, soldados, territorio dibujado o % de territorio, minas, ciudades, puertos, defensas, cuarteles, antibombas, alianza, paz, guerra, tregua en meses, acciones contra terceros, ataques/recarga nuclear o rebeliones.',
+    'Responde en 1 a 3 frases cortas en español, muy directo. Si aceptas dar o comprar algo, di la cifra exacta (ej: "$15.000", "$0").',
+    'FORMATO OBLIGATORIO: Empieza SIEMPRE exactamente con POS| (si aceptas/apoyas/agradecido), NEG| (si rechazas/hostil/adviertes) o NEU| (si pides ajustar el mapa/regateas/condicional), seguido de tu respuesta.',
   ].join('\n');
 }
 
@@ -377,8 +418,15 @@ function buildArbiterSystemInstruction(ctx: DiplomaticMeetingContext): string {
     `3. Dinero: moneyTransferToPlayer (si el país IA dijo SÍ a dar dinero/ayuda financiera: usa la cifra acordada hasta $${maxMoneyAid}, o OBLIGATORIAMENTE ~$${suggestedMoneyAid} si dijo SÍ sin cifra; 0 solo si rechazó o no se habló). moneyTransferToTarget (dinero que el jugador aceptó pagar al país IA por compra de territorio, paz, minas, etc.).`,
     `4. Soldados: soldiersTransferToPlayer (si el país IA dijo SÍ a enviar tropas: usa cifra acordada hasta ${maxTroopAid}, o OBLIGATORIAMENTE ~${suggestedTroopAid} si dijo SÍ sin cifra). soldiersTransferToTarget (tropas que el jugador aceptó enviar).`,
     '5. Territorio (MUY IMPORTANTE):',
-    '   - territoryPctToPlayer (0..100): Si el país IA aceptó ceder, regalar o vender territorio/tierras/provincias al jugador, pon el porcentaje exacto acordado (si dijo SÍ sin porcentaje, pon 15; si aceptó rendirse/anexarse/unirse por completo al país del jugador, pon 100). Pon 0 si no hubo cesión.',
-    '   - territoryPctToTarget (0..60): Si el jugador aceptó ceder parte de su territorio al país IA, pon el porcentaje acordado (o 15 si no se dijo cifra).',
+    ...(ctx.territoryProposal
+      ? [
+          ctx.territoryProposal.mode === 'demand'
+            ? `   - TERRITORIO DIBUJADO EXIGIDO POR EL JUGADOR (${Math.round(ctx.territoryProposal.drawnAreaKm2)} km², ${ctx.territoryProposal.drawnPctOfSource}% de ${ctx.target.name}): pon drawnTerritoryAccepted = true SOLO si ${ctx.target.name} aceptó ceder ese territorio dibujado Y (si pidió un precio en dinero) el jugador aceptó pagarlo. Si hubo precio acordado, pon esa cifra exacta en moneyTransferToTarget. Si drawnTerritoryAccepted = true, pon territoryPctToPlayer = 0 para no duplicar la cesión. Si rechazó o no cerraron acuerdo, pon drawnTerritoryAccepted = false y moneyTransferToTarget = 0.`
+            : `   - TERRITORIO DIBUJADO REGALADO/OFRECIDO POR EL JUGADOR (${Math.round(ctx.territoryProposal.drawnAreaKm2)} km², ${ctx.territoryProposal.drawnPctOfSource}% de ${ctx.player.name}, precio pedido inicial: $${Math.round(ctx.territoryProposal.playerProposedPrice)}): pon drawnTerritoryAccepted = true SOLO si ${ctx.target.name} aceptó recibir ese territorio dibujado al precio final acordado (o gratis $0). Si hubo precio acordado, pon esa cifra exacta en moneyTransferToPlayer (0 si fue gratis). Si drawnTerritoryAccepted = true, pon territoryPctToTarget = 0 para no duplicar la cesión y da un relationDelta muy positivo (+12..+30 si fue gratis, +5..+18 si fue venta justa). Si ${ctx.target.name} rechazó por el precio, pon drawnTerritoryAccepted = false y moneyTransferToPlayer = 0.`,
+        ]
+      : ['   - drawnTerritoryAccepted: pon false cuando no hay territorio dibujado en esta reunión.']),
+    '   - territoryPctToPlayer (0..100): Si NO hay territorio dibujado aceptado y el país IA aceptó ceder, regalar o vender territorio/tierras/provincias al jugador, pon el porcentaje exacto acordado (si dijo SÍ sin porcentaje, pon 15; si aceptó rendirse/anexarse/unirse por completo al país del jugador, pon 100). Pon 0 si no hubo cesión o si drawnTerritoryAccepted es true.',
+    '   - territoryPctToTarget (0..60): Si NO hay territorio dibujado aceptado y el jugador aceptó ceder parte de su territorio al país IA, pon el porcentaje acordado (o 15 si no se dijo cifra). Pon 0 si drawnTerritoryAccepted es true.',
     '6. Economía y estructuras para el jugador (si el país IA aceptó construir, financiar o transferir):',
     '   - goldMinesToPlayer (0..5): Minas de oro acordadas (si dijo sí a minas sin cantidad, pon 2).',
     '   - citiesToPlayer (0..5): Ciudades/desarrollo urbano acordado (si dijo sí sin cantidad, pon 2).',
@@ -757,14 +805,14 @@ async function startServer() {
         res.status(400).json({ error: 'Datos de reunión diplomática incompletos.' });
         return;
       }
-      if (context.relation < 20) {
+      if (!context.territoryProposal && context.relation < 20) {
         res.status(400).json({
           error: 'Se requiere al menos 20/100 de relación para mantener una reunión diplomática.',
         });
         return;
       }
 
-      const trimmedMessages = messages.slice(-4);
+      const trimmedMessages = messages.slice(context.territoryProposal ? -8 : -4);
       const ai = getGeminiClient();
 
       const contents =
@@ -806,7 +854,7 @@ async function startServer() {
             config: {
               systemInstruction: leaderInstruction,
               thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-              maxOutputTokens: 120,
+              maxOutputTokens: context.territoryProposal ? 210 : 120,
               abortSignal: signal,
             },
           }),
@@ -817,7 +865,7 @@ async function startServer() {
             config: {
               systemInstruction: leaderInstruction,
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              maxOutputTokens: 160,
+              maxOutputTokens: context.territoryProposal ? 260 : 160,
               abortSignal: signal,
             },
           }),
@@ -947,15 +995,20 @@ async function startServer() {
                   description:
                     'Soldados acordados que el jugador envía al país IA (0 si no aplica).',
                 },
+                drawnTerritoryAccepted: {
+                  type: Type.BOOLEAN,
+                  description:
+                    'true SOLO si existe un territorio dibujado en el mapa en esta reunión y ambas partes llegaron a un acuerdo firme para transferirlo (incluyendo precio si aplica).',
+                },
                 territoryPctToPlayer: {
                   type: Type.INTEGER,
                   description:
-                    'Porcentaje de territorio (0 a 100) que el país IA acordó ceder/vender al jugador (100 = anexión pacífica/rendición total).',
+                    'Porcentaje de territorio (0 a 100) que el país IA acordó ceder/vender al jugador (0 si ya se usa drawnTerritoryAccepted).',
                 },
                 territoryPctToTarget: {
                   type: Type.INTEGER,
                   description:
-                    'Porcentaje de territorio (0 a 60) que el jugador acordó ceder al país IA.',
+                    'Porcentaje de territorio (0 a 60) que el jugador acordó ceder al país IA (0 si ya se usa drawnTerritoryAccepted).',
                 },
                 goldMinesToPlayer: {
                   type: Type.INTEGER,
@@ -1039,6 +1092,7 @@ async function startServer() {
                 'moneyTransferToPlayer',
                 'soldiersTransferToPlayer',
                 'soldiersTransferToTarget',
+                'drawnTerritoryAccepted',
                 'territoryPctToPlayer',
                 'territoryPctToTarget',
                 'goldMinesToPlayer',
@@ -1136,6 +1190,7 @@ async function startServer() {
         moneyTransferToPlayer: clampInt(parsed.moneyTransferToPlayer, 0, 10_000_000),
         soldiersTransferToPlayer: clampInt(parsed.soldiersTransferToPlayer, 0, 500_000),
         soldiersTransferToTarget: clampInt(parsed.soldiersTransferToTarget, 0, 500_000),
+        drawnTerritoryAccepted: Boolean(context.territoryProposal && parsed.drawnTerritoryAccepted),
         territoryPctToPlayer: clampInt(parsed.territoryPctToPlayer, 0, 100),
         territoryPctToTarget: clampInt(parsed.territoryPctToTarget, 0, 60),
         goldMinesToPlayer: clampInt(parsed.goldMinesToPlayer, 0, 5),

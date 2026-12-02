@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Crown,
+  Eraser,
   Flame,
+  Gift,
   Globe,
+  Hand,
   Handshake,
   Map as MapIcon,
+  MessageSquare,
+  PenTool,
   ScrollText,
   Skull,
   Swords,
+  Trash2,
   TrendingUp,
   Trophy,
   X,
@@ -35,7 +41,11 @@ import { RebellionPanel } from './components/RebellionPanel';
 import { TimelapseModal } from './components/TimelapseModal';
 import { TopCommandBar } from './components/TopCommandBar';
 import { TutorialOverlay } from './components/TutorialOverlay';
-import { WorldMapCanvas, type CameraView } from './components/WorldMapCanvas';
+import {
+  WorldMapCanvas,
+  type CameraView,
+  type TerritoryDrawConfig,
+} from './components/WorldMapCanvas';
 import { useFirebase } from './contexts/FirebaseContext';
 import {
   evaluateAchievements,
@@ -61,6 +71,7 @@ import {
   NUKE_RADIUS,
   buildMultilateralSummitParticipants,
   createSimulation,
+  estimateTerritoryFairValue,
   getAntiNukeCost,
   getBarracksCost,
   getCountryName,
@@ -77,8 +88,11 @@ import {
   type SimulationState,
 } from './engine/gameSimulation';
 import type {
+  DiplomaticMessage,
   MultilateralCrisisType,
   MultilateralParticipantSnapshot,
+  TerritoryProposalContext,
+  TerritoryProposalMode,
 } from './types/diplomacy';
 import type { EmpireHighlightConfig } from './engine/pixelRenderer';
 import {
@@ -183,6 +197,26 @@ export default function App() {
   const [treeCountryId, setTreeCountryId] = useState<number | null>(null);
   const [treeInitialNodeId, setTreeInitialNodeId] = useState<FocusNode['id'] | undefined>(undefined);
   const [meetingTargetId, setMeetingTargetId] = useState<number | null>(null);
+  const [territoryDraw, setTerritoryDraw] = useState<{
+    mode: TerritoryProposalMode;
+    targetId: number;
+    sourceOwnerId: number;
+    tool: 'draw' | 'erase' | 'pan';
+    brushRadius: number;
+    giftPrice: number;
+    revisionCount: number;
+    returningToMeeting: boolean;
+    savedMessages: DiplomaticMessage[];
+  } | null>(null);
+  const drawnPixelsRef = useRef<Set<number>>(new Set());
+  const [drawRevision, setDrawRevision] = useState<number>(0);
+  const [meetingTerritorySession, setMeetingTerritorySession] = useState<{
+    proposal: TerritoryProposalContext;
+    pixels: number[];
+    savedMessages: DiplomaticMessage[];
+    autoSendRevisionNotice: boolean;
+    giftPrice: number;
+  } | null>(null);
   const [multilateralSummit, setMultilateralSummit] = useState<{
     crisisType: MultilateralCrisisType;
     crisisTitle: string;
@@ -1437,6 +1471,157 @@ export default function App() {
     });
   }, [bumpRender]);
 
+  const focusCountryForDrawing = useCallback((countryId: number) => {
+    const sim = simRef.current;
+    if (!sim) return;
+    const c = sim.countries[countryId];
+    if (!c) return;
+    const hasBbox = c.bboxMaxX >= c.bboxMinX && c.bboxMaxY >= c.bboxMinY && c.pixels > 0;
+    const cx = hasBbox ? (c.bboxMinX + c.bboxMaxX) * 0.5 : c.capitalX;
+    const cy = hasBbox ? (c.bboxMinY + c.bboxMaxY) * 0.5 : c.capitalY;
+    const bw = hasBbox ? Math.max(14, c.bboxMaxX - c.bboxMinX) : 30;
+    const bh = hasBbox ? Math.max(14, c.bboxMaxY - c.bboxMinY) : 30;
+    const idealZoom = Math.max(2.0, Math.min(8.5, Math.min((MAP_W * 0.52) / bw, (MAP_H * 0.52) / bh)));
+    setFocusRequest({ x: cx, y: cy, zoom: idealZoom, nonce: Date.now() });
+  }, []);
+
+  const startTerritoryDrawMode = useCallback(
+    (mode: TerritoryProposalMode, targetId: number) => {
+      const sim = simRef.current;
+      if (!sim) return;
+      const sourceOwnerId = mode === 'demand' ? targetId : sim.playerId;
+      soundEngine.playClick();
+      setDefenseFeedback(null);
+      setPlacingDefense(false);
+      setPlacingAntiNuke(false);
+      setPlacingBarracks(false);
+      setLaunchingNuke(false);
+      setSelectedId(sim.playerId);
+      setMobileDrawerOpen(false);
+      drawnPixelsRef.current.clear();
+      setDrawRevision((r) => r + 1);
+      setMeetingTerritorySession(null);
+      setTerritoryDraw({
+        mode,
+        targetId,
+        sourceOwnerId,
+        tool: 'draw',
+        brushRadius: 5,
+        giftPrice: 0,
+        revisionCount: 0,
+        returningToMeeting: false,
+        savedMessages: [],
+      });
+      focusCountryForDrawing(sourceOwnerId);
+    },
+    [focusCountryForDrawing]
+  );
+
+  const cancelTerritoryDrawMode = useCallback(() => {
+    soundEngine.playClick();
+    if (territoryDraw?.returningToMeeting) {
+      // Return directly to the active meeting without changing the previous proposal
+      setMeetingTerritorySession((prev) =>
+        prev
+          ? {
+              ...prev,
+              savedMessages: territoryDraw.savedMessages,
+              autoSendRevisionNotice: false,
+            }
+          : null
+      );
+      setTerritoryDraw(null);
+      setMeetingTargetId(territoryDraw.targetId);
+      return;
+    }
+    drawnPixelsRef.current.clear();
+    setDrawRevision((r) => r + 1);
+    setTerritoryDraw(null);
+    setMeetingTerritorySession(null);
+  }, [territoryDraw]);
+
+  const confirmTerritoryDrawMode = useCallback(() => {
+    const sim = simRef.current;
+    if (!sim || !territoryDraw) return;
+    const src = sim.countries[territoryDraw.sourceOwnerId];
+    if (!src || !src.alive) {
+      setTerritoryDraw(null);
+      return;
+    }
+
+    const validPixels: number[] = [];
+    for (const idx of drawnPixelsRef.current) {
+      if (sim.ownerGrid[idx] === territoryDraw.sourceOwnerId) {
+        validPixels.push(idx);
+      }
+    }
+    if (validPixels.length === 0) return;
+
+    const capIdx = src.capitalY * MAP_W + src.capitalX;
+    const includesCapital = drawnPixelsRef.current.has(capIdx);
+    const drawnPctOfSource = Math.max(
+      1,
+      Math.min(100, Math.round((validPixels.length / Math.max(1, src.pixels)) * 100))
+    );
+    const estimatedFairValue = estimateTerritoryFairValue(
+      sim,
+      territoryDraw.sourceOwnerId,
+      validPixels.length,
+      territoryDraw.mode
+    );
+
+    const proposal: TerritoryProposalContext = {
+      mode: territoryDraw.mode,
+      drawnPixelsCount: validPixels.length,
+      drawnAreaKm2: validPixels.length * 100,
+      drawnPctOfSource,
+      includesCapital,
+      estimatedFairValue,
+      playerProposedPrice:
+        territoryDraw.mode === 'gift' ? Math.max(0, Math.round(territoryDraw.giftPrice)) : 0,
+      revisionCount: territoryDraw.revisionCount,
+    };
+
+    soundEngine.playTreaty();
+    setMeetingTerritorySession({
+      proposal,
+      pixels: validPixels,
+      savedMessages: territoryDraw.savedMessages,
+      autoSendRevisionNotice: territoryDraw.returningToMeeting,
+      giftPrice: territoryDraw.giftPrice,
+    });
+    const nextTargetId = territoryDraw.targetId;
+    setTerritoryDraw(null);
+    setMeetingTargetId(nextTargetId);
+  }, [territoryDraw]);
+
+  const handleRequestAdjustTerritoryFromMeeting = useCallback(
+    (currentMessages: DiplomaticMessage[]) => {
+      if (!meetingTerritorySession || meetingTargetId === null || !simRef.current) return;
+      const sim = simRef.current;
+      const mode = meetingTerritorySession.proposal.mode;
+      const sourceOwnerId = mode === 'demand' ? meetingTargetId : sim.playerId;
+      soundEngine.playClick();
+      // Keep the previously drawn pixels loaded so the player can easily shrink/expand them
+      drawnPixelsRef.current = new Set(meetingTerritorySession.pixels);
+      setDrawRevision((r) => r + 1);
+      setTerritoryDraw({
+        mode,
+        targetId: meetingTargetId,
+        sourceOwnerId,
+        tool: 'draw',
+        brushRadius: 5,
+        giftPrice: meetingTerritorySession.giftPrice,
+        revisionCount: meetingTerritorySession.proposal.revisionCount + 1,
+        returningToMeeting: true,
+        savedMessages: currentMessages,
+      });
+      setMeetingTargetId(null);
+      focusCountryForDrawing(sourceOwnerId);
+    },
+    [meetingTerritorySession, meetingTargetId, focusCountryForDrawing]
+  );
+
   // PC Keyboard Shortcuts
   useEffect(() => {
     if (screen !== 'PLAYING') return;
@@ -1479,7 +1664,9 @@ export default function App() {
       } else if (e.key === '3') {
         setMapMode('terrain');
       } else if (e.key === 'Escape') {
-        if (timelapseOpen) {
+        if (territoryDraw) {
+          cancelTerritoryDrawMode();
+        } else if (timelapseOpen) {
           setTimelapseOpen(false);
         } else if (achievementsOpen) {
           setAchievementsOpen(false);
@@ -1514,6 +1701,8 @@ export default function App() {
     treeCountryId,
     meetingTargetId,
     multilateralSummit,
+    territoryDraw,
+    cancelTerritoryDrawMode,
     timelapseOpen,
     empireHighlight,
     achievementsOpen,
@@ -1535,7 +1724,15 @@ export default function App() {
     const timer = window.setInterval(() => {
       const sim = simRef.current;
       if (!sim) return;
-      if ((meetingTargetId !== null || multilateralSummit !== null || timelapseOpen) && !sim.isMultiplayer) return;
+      if (
+        (meetingTargetId !== null ||
+          multilateralSummit !== null ||
+          territoryDraw !== null ||
+          timelapseOpen) &&
+        !sim.isMultiplayer
+      ) {
+        return;
+      }
       if (sim.isMultiplayer && sim.outcome !== 'none') return;
 
       const prevOfferCount = sim.diplomaticOffers.length;
@@ -1569,6 +1766,7 @@ export default function App() {
     isRemoteGuest,
     meetingTargetId,
     multilateralSummit,
+    territoryDraw,
     timelapseOpen,
     bumpRender,
     user?.uid,
@@ -1585,7 +1783,15 @@ export default function App() {
     const timer = window.setInterval(() => {
       const sim = simRef.current;
       if (!sim) return;
-      if ((meetingTargetId !== null || multilateralSummit !== null || timelapseOpen) && !sim.isMultiplayer) return;
+      if (
+        (meetingTargetId !== null ||
+          multilateralSummit !== null ||
+          territoryDraw !== null ||
+          timelapseOpen) &&
+        !sim.isMultiplayer
+      ) {
+        return;
+      }
       if (sim.isMultiplayer && sim.outcome !== 'none') return;
       stepSimulationSecond(sim);
       if (sim.isMultiplayer) {
@@ -1601,6 +1807,7 @@ export default function App() {
     isRemoteGuest,
     meetingTargetId,
     multilateralSummit,
+    territoryDraw,
     timelapseOpen,
     bumpRender,
     scheduleHostBroadcast,
@@ -2346,7 +2553,303 @@ export default function App() {
             }}
             onCancelLaunchNuke={() => setLaunchingNuke(false)}
             empireHighlight={empireHighlight}
+            territoryDraw={
+              territoryDraw
+                ? ({
+                    mode: territoryDraw.mode,
+                    sourceOwnerId: territoryDraw.sourceOwnerId,
+                    targetId: territoryDraw.targetId,
+                    tool: territoryDraw.tool,
+                    brushRadius: territoryDraw.brushRadius,
+                    pixelsRef: drawnPixelsRef,
+                    revision: drawRevision,
+                    onPixelsChanged: () => setDrawRevision((r) => r + 1),
+                  } satisfies TerritoryDrawConfig)
+                : null
+            }
           />
+
+          {/* Interactive Territory Drawing HUD (Exigir territorio / Regalar territorio) */}
+          {territoryDraw && (() => {
+            const targetC = sim.countries[territoryDraw.targetId];
+            const sourceC = sim.countries[territoryDraw.sourceOwnerId];
+            if (!targetC || !sourceC) return null;
+            const targetName = getCountryName(targetC);
+            const isDemand = territoryDraw.mode === 'demand';
+            const drawnCount = drawnPixelsRef.current.size;
+            const drawnKm2 = drawnCount * 100;
+            const drawnPct =
+              drawnCount > 0
+                ? Math.max(1, Math.min(100, Math.round((drawnCount / Math.max(1, sourceC.pixels)) * 100)))
+                : 0;
+            const fairEstimate =
+              drawnCount > 0
+                ? estimateTerritoryFairValue(
+                    sim,
+                    territoryDraw.sourceOwnerId,
+                    drawnCount,
+                    territoryDraw.mode
+                  )
+                : 0;
+            const capIdx = sourceC.capitalY * MAP_W + sourceC.capitalX;
+            const touchesCap = drawnPixelsRef.current.has(capIdx);
+
+            return (
+              <>
+                {/* Top Drawing Header */}
+                <div
+                  className={`absolute top-2 left-1/2 -translate-x-1/2 z-30 w-[min(95vw,600px)] border shadow-2xl px-3 py-2 flex items-center justify-between gap-2 ${
+                    isDemand
+                      ? 'bg-[#1D1208]/96 border-amber-500/85 text-amber-100'
+                      : 'bg-[#081C15]/96 border-emerald-500/85 text-emerald-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <PixelFlag country={targetC.seed} size="sm" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold flex items-center gap-1.5 truncate">
+                        {isDemand ? (
+                          <PenTool className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        ) : (
+                          <Gift className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {isDemand
+                            ? `Exigir territorio a ${targetName}`
+                            : `Regalar territorio a ${targetName}`}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-300 leading-tight">
+                        {isDemand
+                          ? `Dibuja sobre ${targetName} ($100/píxel · base ~$${fairEstimate.toLocaleString('es-ES')})`
+                          : `Dibuja sobre tu país la zona que entregarás a ${targetName}`}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="text-right font-mono-num">
+                      <div className="text-xs font-extrabold text-white">
+                        {drawnKm2.toLocaleString('es-ES')} km²
+                      </div>
+                      <div className="text-[10px] text-slate-300">
+                        {drawnPct}%{touchesCap ? ' · Capital' : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={cancelTerritoryDrawMode}
+                      className="px-2 py-1.5 bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Cancelar</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Bottom Drawing Tools, Gift Price Picker & Open Meeting CTA */}
+                <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-30 w-[min(96vw,620px)] bg-[#0D1727]/96 border border-slate-700 shadow-2xl p-2.5 sm:p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {/* Draw / Erase / Pan Tools */}
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTerritoryDraw((prev) => (prev ? { ...prev, tool: 'draw' } : null))
+                        }
+                        className={`px-2.5 py-1.5 text-xs font-bold border flex items-center gap-1 cursor-pointer ${
+                          territoryDraw.tool === 'draw'
+                            ? isDemand
+                              ? 'bg-amber-500 text-slate-950 border-amber-300'
+                              : 'bg-emerald-500 text-slate-950 border-emerald-300'
+                            : 'bg-[#09111E] border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <PenTool className="w-3.5 h-3.5" />
+                        <span>Pintar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTerritoryDraw((prev) => (prev ? { ...prev, tool: 'erase' } : null))
+                        }
+                        className={`px-2.5 py-1.5 text-xs font-bold border flex items-center gap-1 cursor-pointer ${
+                          territoryDraw.tool === 'erase'
+                            ? 'bg-red-600 text-white border-red-400'
+                            : 'bg-[#09111E] border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <Eraser className="w-3.5 h-3.5" />
+                        <span>Borrar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTerritoryDraw((prev) => (prev ? { ...prev, tool: 'pan' } : null))
+                        }
+                        className={`px-2.5 py-1.5 text-xs font-bold border flex items-center gap-1 cursor-pointer ${
+                          territoryDraw.tool === 'pan'
+                            ? 'bg-sky-600 text-white border-sky-400'
+                            : 'bg-[#09111E] border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <Hand className="w-3.5 h-3.5" />
+                        <span>Mover</span>
+                      </button>
+                    </div>
+
+                    {/* Brush Size & Clear */}
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          { label: 'S', r: 2 },
+                          { label: 'M', r: 5 },
+                          { label: 'L', r: 10 },
+                        ] as const
+                      ).map((b) => (
+                        <button
+                          key={b.label}
+                          type="button"
+                          onClick={() =>
+                            setTerritoryDraw((prev) =>
+                              prev ? { ...prev, brushRadius: b.r } : null
+                            )
+                          }
+                          className={`w-7 h-7 text-xs font-mono-num font-bold border cursor-pointer ${
+                            territoryDraw.brushRadius === b.r
+                              ? 'bg-slate-200 text-slate-950 border-white'
+                              : 'bg-[#09111E] border-slate-700 text-slate-300 hover:text-white'
+                          }`}
+                          title={`Pincel ${b.label}`}
+                        >
+                          {b.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={drawnCount === 0}
+                        onClick={() => {
+                          drawnPixelsRef.current.clear();
+                          setDrawRevision((r) => r + 1);
+                        }}
+                        className="px-2 h-7 bg-[#09111E] hover:bg-red-950/60 disabled:opacity-40 border border-slate-700 text-slate-300 hover:text-red-200 text-xs flex items-center gap-1 cursor-pointer"
+                        title="Limpiar dibujo"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Limpiar</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Gift Mode Price Controls */}
+                  {!isDemand && (
+                    <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <span className="text-slate-300 font-semibold whitespace-nowrap">
+                          Tu precio ($):
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={5000000}
+                          step={50}
+                          value={territoryDraw.giftPrice}
+                          onChange={(e) => {
+                            const val = Math.max(0, Math.min(5_000_000, Math.floor(Number(e.target.value) || 0)));
+                            setTerritoryDraw((prev) => (prev ? { ...prev, giftPrice: val } : null));
+                          }}
+                          className="w-24 sm:w-28 px-2 py-1 bg-[#080F1B] border border-emerald-500/60 focus:border-emerald-400 text-emerald-200 font-mono-num font-bold text-xs focus:outline-none select-text"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1 flex-wrap text-[11px] font-mono-num">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTerritoryDraw((prev) => (prev ? { ...prev, giftPrice: 0 } : null))
+                          }
+                          className={`px-2 py-1 border cursor-pointer ${
+                            territoryDraw.giftPrice === 0
+                              ? 'bg-emerald-600 border-emerald-400 text-white font-bold'
+                              : 'bg-[#09111E] border-slate-700 text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Gratis ($0)
+                        </button>
+                        {fairEstimate > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTerritoryDraw((prev) =>
+                                  prev ? { ...prev, giftPrice: fairEstimate } : null
+                                )
+                              }
+                              className={`px-2 py-1 border cursor-pointer ${
+                                territoryDraw.giftPrice === fairEstimate
+                                  ? 'bg-emerald-600 border-emerald-400 text-white font-bold'
+                                  : 'bg-[#09111E] border-slate-700 text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              Justo (${fairEstimate.toLocaleString('es-ES')})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTerritoryDraw((prev) =>
+                                  prev ? { ...prev, giftPrice: fairEstimate * 2 } : null
+                                )
+                              }
+                              className={`px-2 py-1 border cursor-pointer ${
+                                territoryDraw.giftPrice === fairEstimate * 2
+                                  ? 'bg-amber-600 border-amber-400 text-white font-bold'
+                                  : 'bg-[#09111E] border-slate-700 text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              Alto (${(fairEstimate * 2).toLocaleString('es-ES')})
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Confirm & Open Diplomatic Meeting Button */}
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="text-[11px] text-slate-400 leading-snug">
+                      {drawnCount === 0
+                        ? isDemand
+                          ? `Pinta sobre ${targetName} para marcar el territorio.`
+                          : 'Pinta sobre tu país el territorio que vas a entregar.'
+                        : isDemand
+                          ? `${targetName} decidirá en la reunión si cede esta zona y cuánto debes pagarle.`
+                          : territoryDraw.giftPrice === 0
+                            ? `${targetName} recibirá este regalo con gran gratitud.`
+                            : `${targetName} evaluará si acepta pagar $${territoryDraw.giftPrice.toLocaleString('es-ES')}.`}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={drawnCount === 0}
+                      onClick={confirmTerritoryDrawMode}
+                      className={`min-h-[40px] px-3.5 sm:px-4 py-2 font-extrabold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 transition-colors ${
+                        isDemand
+                          ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                          : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {territoryDraw.returningToMeeting
+                          ? 'Volver a la Reunión'
+                          : isDemand
+                            ? 'Exigir y Abrir Reunión'
+                            : 'Ofrecer y Abrir Reunión'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
 
           {placingDefense && (
             <div className="absolute top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-30 w-[min(94vw,520px)] bg-emerald-950/95 border border-emerald-500 px-3 sm:px-4 py-2 shadow-2xl flex items-center justify-between gap-2.5 text-xs text-emerald-100">
@@ -2507,7 +3010,7 @@ export default function App() {
           )}
 
           {/* Live Autonomous AI Geopolitical Feed (top-left of map) */}
-          {sim.chronicle.length > 0 && !(isMobile && (activeHumanOffer || sim.pendingProposal || placingDefense || placingAntiNuke || placingBarracks || launchingNuke || empireHighlight || mpSyncError)) && (
+          {sim.chronicle.length > 0 && !territoryDraw && !(isMobile && (activeHumanOffer || sim.pendingProposal || placingDefense || placingAntiNuke || placingBarracks || launchingNuke || empireHighlight || mpSyncError)) && (
             <div
               className={`absolute z-20 space-y-1.5 pointer-events-none ${
                 isMobile
@@ -2562,7 +3065,7 @@ export default function App() {
           )}
 
           {/* Pantalla completa al tocar o hacer clic en cualquier país extranjero */}
-          {showForeignPopup && meetingTargetId === null && multilateralSummit === null && (
+          {showForeignPopup && meetingTargetId === null && multilateralSummit === null && territoryDraw === null && (
             <CountryActionPopup
               deviceMode={deviceMode}
               sim={sim}
@@ -2572,12 +3075,15 @@ export default function App() {
               onOpenCountryTree={(id) => openCountryTree(id)}
               onStartMeeting={(id) => {
                 soundEngine.playClick();
+                setMeetingTerritorySession(null);
                 setMeetingTargetId(id);
               }}
               onStartMultilateralSummit={(id) => {
                 setSelectedId(sim.playerId);
                 openMultilateralSummit(id);
               }}
+              onStartDemandTerritory={(id) => startTerritoryDrawMode('demand', id)}
+              onStartGiftTerritory={(id) => startTerritoryDrawMode('gift', id)}
               onStartNukeTarget={() => {
                 soundEngine.playClick();
                 setDefenseFeedback(null);
@@ -2776,6 +3282,7 @@ export default function App() {
               !showForeignPopup &&
               meetingTargetId === null &&
               multilateralSummit === null &&
+              territoryDraw === null &&
               (emergencyStatus.belowThreshold || emergencyStatus.activeSecondsLeft > 0);
             if (!showEmergencyHud) return null;
 
@@ -3082,19 +3589,35 @@ export default function App() {
 
       {meetingTargetId !== null && (
         <DiplomaticMeetingModal
+          key={`${meetingTargetId}-${meetingTerritorySession?.proposal.revisionCount ?? 'std'}`}
           deviceMode={deviceMode}
           sim={sim}
           targetId={meetingTargetId}
+          territoryProposal={meetingTerritorySession?.proposal}
+          initialMessages={meetingTerritorySession?.savedMessages}
+          autoSendRevisionNotice={meetingTerritorySession?.autoSendRevisionNotice}
+          onRequestAdjustTerritory={
+            meetingTerritorySession ? handleRequestAdjustTerritoryFromMeeting : undefined
+          }
           onApplyOutcome={async (tId, outcome) => {
             const res = await handleExecuteAction({
               type: 'apply_meeting_outcome',
               targetId: tId,
               outcome,
+              drawnTerritory: meetingTerritorySession
+                ? {
+                    mode: meetingTerritorySession.proposal.mode,
+                    pixels: meetingTerritorySession.pixels,
+                  }
+                : undefined,
             });
             return res.meetingResult ?? null;
           }}
           onClose={() => {
             setMeetingTargetId(null);
+            setMeetingTerritorySession(null);
+            drawnPixelsRef.current.clear();
+            setDrawRevision((r) => r + 1);
             setSelectedId(sim.playerId);
           }}
         />

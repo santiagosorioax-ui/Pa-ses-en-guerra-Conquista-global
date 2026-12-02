@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Gift,
   Loader2,
+  PenTool,
   Scale,
   Send,
   TrendingDown,
@@ -27,6 +29,7 @@ import type {
   DiplomaticMeetingOutcome,
   DiplomaticMessage,
   DiplomaticReplySentiment,
+  TerritoryProposalContext,
 } from '../types/diplomacy';
 import type { DeviceMode } from './DeviceModeScreen';
 import { PixelFlag } from './PixelFlag';
@@ -35,6 +38,10 @@ interface DiplomaticMeetingModalProps {
   deviceMode: DeviceMode;
   sim: SimulationState;
   targetId: number;
+  territoryProposal?: TerritoryProposalContext;
+  initialMessages?: DiplomaticMessage[];
+  autoSendRevisionNotice?: boolean;
+  onRequestAdjustTerritory?: (currentMessages: DiplomaticMessage[]) => void;
   onApplyOutcome: (
     targetId: number,
     outcome: DiplomaticMeetingOutcome
@@ -55,7 +62,11 @@ function getStanceLabel(relation: number): { label: string; colorClass: string; 
   return { label: 'Hermandad', colorClass: 'text-emerald-400', barClass: 'bg-emerald-400' };
 }
 
-function buildMeetingContext(sim: SimulationState, targetId: number): DiplomaticMeetingContext {
+function buildMeetingContext(
+  sim: SimulationState,
+  targetId: number,
+  territoryProposal?: TerritoryProposalContext
+): DiplomaticMeetingContext {
   const player = sim.countries[sim.playerId];
   const target = sim.countries[targetId];
 
@@ -91,6 +102,7 @@ function buildMeetingContext(sim: SimulationState, targetId: number): Diplomatic
     dateLabel: formatFullDate(sim.day, sim.month, sim.year),
     globalTension: Math.round(sim.globalTension),
     aliveCountryNames,
+    ...(territoryProposal ? { territoryProposal } : {}),
   };
 }
 
@@ -98,14 +110,21 @@ export function DiplomaticMeetingModal({
   deviceMode,
   sim,
   targetId,
+  territoryProposal,
+  initialMessages,
+  autoSendRevisionNotice = false,
+  onRequestAdjustTerritory,
   onApplyOutcome,
   onClose,
 }: DiplomaticMeetingModalProps) {
   const player = sim.countries[sim.playerId];
   const target = sim.countries[targetId];
 
-  // Freeze meeting context snapshot at summit start so both AIs reason over consistent live facts
-  const meetingContext = useMemo(() => buildMeetingContext(sim, targetId), [sim, targetId]);
+  // Freeze meeting context snapshot at summit start (and update if player adjusts territory map)
+  const meetingContext = useMemo(
+    () => buildMeetingContext(sim, targetId, territoryProposal),
+    [sim, targetId, territoryProposal]
+  );
 
   const playerName = getCountryName(player);
   const targetName = getCountryName(target);
@@ -155,7 +174,9 @@ export function DiplomaticMeetingModal({
     };
   }, [meetingContext.atWar, meetingContext.allied, playerName, rel]);
 
-  const [messages, setMessages] = useState<DiplomaticMessage[]>(() => [initialGreeting]);
+  const [messages, setMessages] = useState<DiplomaticMessage[]>(() =>
+    initialMessages && initialMessages.length > 0 ? initialMessages : [initialGreeting]
+  );
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [evaluating, setEvaluating] = useState(false);
@@ -164,6 +185,7 @@ export function DiplomaticMeetingModal({
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const autoOpeningSentRef = useRef<boolean>(false);
 
   const playerMessageCount = messages.filter((m) => m.role === 'player').length;
 
@@ -226,6 +248,57 @@ export function DiplomaticMeetingModal({
     },
     [meetingContext]
   );
+
+  // Auto-present the drawn territory proposal (or updated redraw) on mount so the AI leader reacts right away
+  useEffect(() => {
+    if (!territoryProposal || autoOpeningSentRef.current) return;
+    const hasExistingHistory = Boolean(initialMessages && initialMessages.length > 0);
+    if (hasExistingHistory && !autoSendRevisionNotice) {
+      autoOpeningSentRef.current = true;
+      return;
+    }
+    autoOpeningSentRef.current = true;
+
+    const km2 = Math.round(territoryProposal.drawnAreaKm2).toLocaleString('es-ES');
+    const pct = territoryProposal.drawnPctOfSource;
+    const isRevision = autoSendRevisionNotice && initialMessages && initialMessages.length > 0;
+
+    let proposalText = '';
+    if (territoryProposal.mode === 'demand') {
+      if (isRevision) {
+        proposalText = `He ajustado en el mapa el territorio que te exijo: ahora son ${km2} km² (${pct}% de tu territorio${
+          territoryProposal.includesCapital ? ', incluye tu capital' : ''
+        }). ¿Aceptas cederme esta nueva zona y cuánto tendría que pagarte por ella?`;
+      } else {
+        proposalText = `He marcado en el mapa ${km2} km² (${pct}% de tu territorio${
+          territoryProposal.includesCapital ? ', incluyendo tu capital' : ''
+        }) y exijo esa parte de tu país. ¿Aceptas cedérmela, quieres que ajustemos el territorio en el mapa, y cuánto tendría que pagarte?`;
+      }
+    } else {
+      const priceText =
+        territoryProposal.playerProposedPrice <= 0
+          ? 'totalmente gratis ($0) como gesto de amistad'
+          : `por un precio de $${Math.round(territoryProposal.playerProposedPrice).toLocaleString('es-ES')}`;
+      if (isRevision) {
+        proposalText = `He actualizado el territorio que te ofrezco en el mapa: ahora son ${km2} km² (${pct}% de mi país) ${priceText}. ¿Aceptas este nuevo acuerdo?`;
+      } else {
+        proposalText = `He dibujado una zona de mi país (${km2} km², el ${pct}% de mi territorio) para regalártela ${priceText}. ¿Aceptas recibir este territorio?`;
+      }
+    }
+
+    const baseHistory =
+      initialMessages && initialMessages.length > 0 ? initialMessages : [initialGreeting];
+    const nextHistory: DiplomaticMessage[] = [
+      ...baseHistory,
+      {
+        role: 'player',
+        text: proposalText,
+        timestamp: Date.now(),
+      },
+    ];
+    setMessages(nextHistory);
+    void requestLeaderReply(nextHistory);
+  }, [territoryProposal, autoSendRevisionNotice, initialMessages, initialGreeting, requestLeaderReply]);
 
   const handleSendMessage = async (presetText?: string) => {
     const clean = (presetText ?? inputText).trim();
@@ -298,6 +371,20 @@ export function DiplomaticMeetingModal({
   };
 
   const quickTopics = useMemo(() => {
+    if (territoryProposal) {
+      if (territoryProposal.mode === 'demand') {
+        return [
+          'Acepto pagar exactamente el precio que pides por ese territorio dibujado.',
+          '¿Cuánto pedirías si reduzco el tamaño del territorio en el mapa?',
+          'Ese precio es muy alto, ¿podemos rebajarlo un poco?',
+        ];
+      }
+      return [
+        'Te lo dejo totalmente gratis ($0) como muestra de amistad.',
+        'Puedo rebajar el precio que pedí, ¿cuánto estarías dispuesto a pagar?',
+        'Perfecto, cerramos el trato por ese territorio dibujado.',
+      ];
+    }
     const topics: string[] = [];
     if (meetingContext.atWar) {
       topics.push('Propongo firmar la paz ahora mismo si nos cedes el 20% de tu territorio.');
@@ -309,7 +396,7 @@ export function DiplomaticMeetingModal({
     topics.push('¿Nos puedes dar ayuda financiera o refuerzos militares?');
     topics.push('¿Aceptarías vendernos o cedernos un 15% de tu territorio?');
     return topics;
-  }, [meetingContext.atWar, meetingContext.allied]);
+  }, [meetingContext.atWar, meetingContext.allied, territoryProposal]);
 
   if (!player || !target) return null;
 
@@ -376,6 +463,71 @@ export function DiplomaticMeetingModal({
           </div>
         </div>
       </header>
+
+      {/* Drawn Territory Negotiation Strip */}
+      {territoryProposal && !appliedResult && (
+        <div
+          className={`px-3 sm:px-8 py-2 border-b shrink-0 ${
+            territoryProposal.mode === 'demand'
+              ? 'bg-orange-950/55 border-orange-500/50'
+              : 'bg-emerald-950/55 border-emerald-500/50'
+          }`}
+        >
+          <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              {territoryProposal.mode === 'demand' ? (
+                <PenTool className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : (
+                <Gift className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              )}
+              <span
+                className={`font-bold uppercase text-[10px] px-1.5 py-0.5 border ${
+                  territoryProposal.mode === 'demand'
+                    ? 'bg-amber-500/15 border-amber-400/60 text-amber-300'
+                    : 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                }`}
+              >
+                {territoryProposal.mode === 'demand' ? 'Exigencia Territorial' : 'Regalo / Cesión Territorial'}
+              </span>
+              <span className="font-mono-num text-slate-100 font-semibold">
+                {Math.round(territoryProposal.drawnAreaKm2).toLocaleString('es-ES')} km² ({territoryProposal.drawnPctOfSource}%)
+              </span>
+              {territoryProposal.mode === 'gift' ? (
+                <span className="font-mono-num text-emerald-300">
+                  · Precio: {territoryProposal.playerProposedPrice <= 0
+                    ? 'GRATIS ($0)'
+                    : `$${Math.round(territoryProposal.playerProposedPrice).toLocaleString('es-ES')}`}
+                </span>
+              ) : (
+                <span className="font-mono-num text-amber-200/90">
+                  · Ref: ~${Math.round(territoryProposal.estimatedFairValue).toLocaleString('es-ES')}
+                </span>
+              )}
+              {territoryProposal.includesCapital && (
+                <span className="text-[10px] font-bold text-red-300 bg-red-950/80 border border-red-500/60 px-1.5 py-0.5">
+                  Incluye capital
+                </span>
+              )}
+            </div>
+
+            {onRequestAdjustTerritory && (
+              <button
+                type="button"
+                disabled={sending || evaluating}
+                onClick={() => onRequestAdjustTerritory(messages)}
+                className="px-2.5 py-1 bg-[#0B1424] hover:bg-slate-800 disabled:opacity-45 border border-amber-400/70 text-amber-200 font-semibold text-[11px] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <PenTool className="w-3 h-3 shrink-0" />
+                <span>
+                  {territoryProposal.mode === 'gift'
+                    ? 'Ajustar territorio / precio'
+                    : 'Ajustar territorio en el mapa'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Main Stage: Either Verdict Screen (After 2nd AI) OR Live Full-Screen Conversation */}
       {appliedResult ? (
@@ -586,11 +738,16 @@ export function DiplomaticMeetingModal({
                 </div>
               )}
 
-              {/* Suggested Quick Openers (only before first user message) */}
-              {playerMessageCount === 0 && !sending && !evaluating && messages.length > 0 && (
+              {/* Suggested Quick Replies */}
+              {!sending &&
+                !evaluating &&
+                messages.length > 0 &&
+                (playerMessageCount === 0 || (Boolean(territoryProposal) && playerMessageCount <= 4)) && (
                 <div className="pt-2 space-y-2">
                   <div className="text-xs text-slate-400">
-                    Temas rápidos sugeridos (o escribe lo que quieras abajo):
+                    {territoryProposal
+                      ? 'Respuestas rápidas de negociación (o escribe tu propia oferta abajo):'
+                      : 'Temas rápidos sugeridos (o escribe lo que quieras abajo):'}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {quickTopics.map((topic) => (

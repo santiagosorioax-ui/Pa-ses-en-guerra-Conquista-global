@@ -100,7 +100,7 @@ export function TutorialOverlay({
           icon: Shield,
           color: 'text-sky-400',
           label: isMobile ? 'Toca cualquier país en el mapa' : 'Haz clic en cualquier país',
-          desc: 'Verás su bandera, capital y opciones para Atacar, enviar dinero (+1 relación por $100), formar Alianzas o ver su Árbol Genealógico para conquistar imperios gratis.',
+          desc: 'Verás su bandera, capital y opciones para Atacar, enviar dinero (+1 relación por $1.000), formar Alianzas o ver su Árbol Genealógico para conquistar imperios gratis.',
         },
       ],
     },

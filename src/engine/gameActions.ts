@@ -66,6 +66,7 @@ import type {
   AppliedMeetingResult,
   AppliedMultilateralResult,
   DiplomaticMeetingOutcome,
+  DrawnTerritoryTransferPayload,
   MultilateralResolutionOutcome,
 } from '../types/diplomacy';
 
@@ -83,7 +84,7 @@ export type GameActionPayload =
   | { type: 'make_peace'; targetId: number }
   | { type: 'propose_alliance'; targetId: number }
   | { type: 'request_ally_help'; allyId: number }
-  | { type: 'send_gift'; targetId: number; points: number }
+  | { type: 'send_gift'; targetId: number; money?: number; sendMax?: boolean; points?: number }
   | { type: 'respond_human_offer'; offerId: number; accept: boolean }
   | { type: 'recruit_rebel_army' }
   | { type: 'start_rebellion' }
@@ -93,7 +94,12 @@ export type GameActionPayload =
   | { type: 'espionage_op'; targetId: number; op: EspionageOpType }
   | { type: 'toggle_naval_blockade'; targetId: number }
   | { type: 'emergency_stand' }
-  | { type: 'apply_meeting_outcome'; targetId: number; outcome: DiplomaticMeetingOutcome }
+  | {
+      type: 'apply_meeting_outcome';
+      targetId: number;
+      outcome: DiplomaticMeetingOutcome;
+      drawnTerritory?: DrawnTerritoryTransferPayload;
+    }
   | {
       type: 'apply_multilateral_outcome';
       participantIds: number[];
@@ -362,8 +368,34 @@ export function validateGameActionLocally(
       if (rel >= 100) {
         return { ok: false, message: `Tu relación con ${getCountryName(target)} ya está al máximo (100/100).` };
       }
-      const actualPoints = Math.max(1, Math.min(action.points, 100 - rel));
-      const cost = actualPoints * getGiftMoneyPerRel(sim.difficulty);
+      const unitCost = getGiftMoneyPerRel(sim.difficulty);
+      if (action.sendMax) {
+        if (Math.floor(c.money / unitCost) < 1) {
+          return {
+            ok: false,
+            message: `Necesitas al menos $${unitCost.toLocaleString('es-ES')} de dinero para subir +1 de relación.`,
+          };
+        }
+        return null;
+      }
+      if (typeof action.money === 'number') {
+        const requested = Math.floor(action.money);
+        if (!Number.isFinite(requested) || requested < unitCost) {
+          return {
+            ok: false,
+            message: `Debes enviar al menos $${unitCost.toLocaleString('es-ES')} para subir +1 de relación.`,
+          };
+        }
+        if (c.money < requested) {
+          return {
+            ok: false,
+            message: `No tienes suficiente dinero (disponible: $${Math.floor(c.money).toLocaleString('es-ES')}).`,
+          };
+        }
+        return null;
+      }
+      const actualPoints = Math.max(1, Math.min(action.points ?? 1, 100 - rel));
+      const cost = actualPoints * unitCost;
       if (c.money < cost) {
         return {
           ok: false,
@@ -586,14 +618,18 @@ export function executeGameAction(
     }
 
     case 'send_gift': {
-      const res = sendDiplomaticGift(sim, actorCountryId, action.targetId, action.points);
+      const res = sendDiplomaticGift(sim, actorCountryId, action.targetId, {
+        money: action.money,
+        sendMax: action.sendMax,
+        points: action.points,
+      });
       const targetName = getCountryName(sim.countries[action.targetId]);
       if (!res.ok) {
         return { ok: false, message: res.error ?? 'No se pudo enviar dinero.' };
       }
-      const gained = res.gained ?? action.points;
+      const gained = res.gained ?? action.points ?? 1;
       const newRel = getRelation(sim, actorCountryId, action.targetId);
-      const giftCost = gained * getGiftMoneyPerRel(sim.difficulty);
+      const giftCost = res.moneySpent ?? gained * getGiftMoneyPerRel(sim.difficulty);
       return {
         ok: true,
         message: `Enviaste $${giftCost.toLocaleString('es-ES')} a ${targetName}. La relación subió +${gained} (${newRel}/100).`,
@@ -655,7 +691,8 @@ export function executeGameAction(
         sim,
         actorCountryId,
         action.targetId,
-        action.outcome
+        action.outcome,
+        action.drawnTerritory
       );
       return {
         ok: true,

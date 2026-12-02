@@ -44,6 +44,7 @@ import type {
   AppliedMeetingResult,
   AppliedMultilateralResult,
   DiplomaticMeetingOutcome,
+  DrawnTerritoryTransferPayload,
   MultilateralCrisisType,
   MultilateralParticipantSnapshot,
   MultilateralResolutionOutcome,
@@ -344,8 +345,8 @@ export const HARD_ARMY_RECRUIT_COST = 100;
 export const HARD_ARMY_RECRUIT_AMOUNT = 50;
 export const HARD_AI_ARMY_PER_SECOND = 50;
 export const HARD_PLAYER_ARMY_PER_SECOND = 25;
-export const GIFT_MONEY_PER_REL = 100;
-export const HARD_GIFT_MONEY_PER_REL = 200;
+export const GIFT_MONEY_PER_REL = 1000;
+export const HARD_GIFT_MONEY_PER_REL = 1000;
 export const ALLIANCE_REL_THRESHOLD = 70; // escala 1..100
 export const HARD_ALLIANCE_REL_THRESHOLD = 82;
 export const MAX_WAR_DAYS = 3 * 12 * 30; // 3 años máximos por guerra (1080 días)
@@ -1536,16 +1537,22 @@ export function proposeAlliance(
   };
 }
 
+export interface SendDiplomaticGiftOptions {
+  money?: number;
+  sendMax?: boolean;
+  points?: number;
+}
+
 export function sendDiplomaticGift(
   sim: SimulationState,
   fromId: number,
   toId: number,
-  relPoints = 1
-): { ok: boolean; error?: string; gained?: number } {
+  optionsOrPoints: number | SendDiplomaticGiftOptions = 1
+): { ok: boolean; error?: string; gained?: number; moneySpent?: number } {
   if (fromId === toId) return { ok: false, error: 'No puedes enviarte dinero a ti mismo.' };
   const from = sim.countries[fromId];
   const to = sim.countries[toId];
-  if (!from.alive || !to.alive) return { ok: false, error: 'País inactivo.' };
+  if (!from || !to || !from.alive || !to.alive) return { ok: false, error: 'País inactivo.' };
   if (hasTreaty(sim, fromId, toId, TREATY_WAR)) {
     return { ok: false, error: 'No puedes enviar dinero mientras están en guerra.' };
   }
@@ -1555,21 +1562,63 @@ export function sendDiplomaticGift(
     return { ok: false, error: `Tu relación con ${getCountryName(to)} ya está al máximo (100/100).` };
   }
 
-  const actualPoints = Math.max(1, Math.min(relPoints, 100 - currentRel));
   const unitCost = getGiftMoneyPerRel(sim.difficulty);
-  const cost = actualPoints * unitCost;
-  if (from.money < cost) {
-    return {
-      ok: false,
-      error: `Necesitas $${cost.toLocaleString('es-ES')} de dinero para subir +${actualPoints} de relación.`,
-    };
+  const remainingRel = 100 - currentRel;
+  const opts: SendDiplomaticGiftOptions =
+    typeof optionsOrPoints === 'number' ? { points: optionsOrPoints } : optionsOrPoints;
+
+  let gained = 0;
+  let moneySpent = 0;
+
+  if (opts.sendMax) {
+    const affordablePoints = Math.floor(from.money / unitCost);
+    if (affordablePoints < 1) {
+      return {
+        ok: false,
+        error: `Necesitas al menos $${unitCost.toLocaleString('es-ES')} de dinero para subir +1 de relación.`,
+      };
+    }
+    gained = Math.min(remainingRel, affordablePoints);
+    const exactCost = gained * unitCost;
+    const hitsCap = gained < affordablePoints;
+    moneySpent = hitsCap ? Math.min(from.money, exactCost) : from.money;
+  } else if (typeof opts.money === 'number') {
+    const requested = Math.floor(opts.money);
+    if (!Number.isFinite(requested) || requested < unitCost) {
+      return {
+        ok: false,
+        error: `Debes enviar al menos $${unitCost.toLocaleString('es-ES')} para subir +1 de relación.`,
+      };
+    }
+    if (from.money < requested) {
+      return {
+        ok: false,
+        error: `No tienes suficiente dinero (disponible: $${Math.floor(from.money).toLocaleString('es-ES')}).`,
+      };
+    }
+    const rawPoints = Math.floor(requested / unitCost);
+    gained = Math.min(remainingRel, rawPoints);
+    const maxUsefulMoney = remainingRel * unitCost;
+    moneySpent = requested > maxUsefulMoney ? maxUsefulMoney : requested;
+  } else {
+    const relPoints = Math.max(1, Math.floor(opts.points ?? 1));
+    const actualPoints = Math.max(1, Math.min(relPoints, remainingRel));
+    const cost = actualPoints * unitCost;
+    if (from.money < cost) {
+      return {
+        ok: false,
+        error: `Necesitas $${cost.toLocaleString('es-ES')} de dinero para subir +${actualPoints} de relación.`,
+      };
+    }
+    gained = actualPoints;
+    moneySpent = cost;
   }
 
-  from.money -= cost;
-  to.money = Math.min(getMoneyCap(to, sim.difficulty), to.money + cost);
-  addRelation(sim, fromId, toId, actualPoints);
+  from.money = Math.max(0, from.money - moneySpent);
+  to.money = Math.min(getMoneyCap(to, sim.difficulty), to.money + moneySpent);
+  addRelation(sim, fromId, toId, gained);
   if (fromId === sim.playerId) soundEngine.playClick();
-  return { ok: true, gained: actualPoints };
+  return { ok: true, gained, moneySpent: Math.round(moneySpent) };
 }
 
 export function requestAllyHelp(
@@ -4881,6 +4930,264 @@ function transferDiplomaticTerritory(
   return { transferredPixels: transferred, annexed: false };
 }
 
+export const DEMAND_TERRITORY_PRICE_PER_PIXEL = 100;
+
+export function estimateTerritoryFairValue(
+  sim: SimulationState,
+  sourceCountryId: number,
+  drawnPixelsCount: number,
+  mode: 'demand' | 'gift' = 'demand'
+): number {
+  const src = sim.countries[sourceCountryId];
+  if (!src || drawnPixelsCount <= 0) return 0;
+  if (mode === 'demand') {
+    return Math.round(drawnPixelsCount * DEMAND_TERRITORY_PRICE_PER_PIXEL);
+  }
+  const totalPixels = Math.max(1, src.pixels);
+  const pct = Math.min(1, drawnPixelsCount / totalPixels);
+  const perPixelBase = sim.difficulty === 'hard' ? 28 : sim.difficulty === 'ww2' ? 22 : 18;
+  const landValue = drawnPixelsCount * perPixelBase;
+  const economyComponent = Math.round(
+    (Math.max(300, src.money * 0.45) + Math.max(80, src.netIncome * 6)) * pct
+  );
+  const raw = Math.round((landValue + economyComponent) / 50) * 50;
+  return Math.max(150, Math.min(500_000, raw));
+}
+
+export function transferExactTerritoryPixels(
+  sim: SimulationState,
+  fromId: number,
+  toId: number,
+  pixelIndices: number[]
+): { transferredPixels: number; annexed: boolean } {
+  const from = sim.countries[fromId];
+  const to = sim.countries[toId];
+  if (!from || !to || !from.alive || !to.alive || fromId === toId || pixelIndices.length === 0) {
+    return { transferredPixels: 0, annexed: false };
+  }
+
+  const { ownerGrid } = sim;
+  const uniqueValid: number[] = [];
+  const seen = new Set<number>();
+  for (const idx of pixelIndices) {
+    if (idx < 0 || idx >= TOTAL_PIXELS) continue;
+    if (seen.has(idx)) continue;
+    if (ownerGrid[idx] !== fromId) continue;
+    seen.add(idx);
+    uniqueValid.push(idx);
+  }
+
+  if (uniqueValid.length === 0) {
+    return { transferredPixels: 0, annexed: false };
+  }
+
+  const capIdx = from.capitalY * MAP_W + from.capitalX;
+
+  // Never let a player self-annex by gifting 100% of their own land — keep at least 1 pixel (capital)
+  let pixelsToTransfer = uniqueValid;
+  if (fromId === sim.playerId && pixelsToTransfer.length >= from.pixels) {
+    pixelsToTransfer = pixelsToTransfer.filter((idx) => idx !== capIdx);
+    if (pixelsToTransfer.length >= from.pixels && pixelsToTransfer.length > 0) {
+      pixelsToTransfer = pixelsToTransfer.slice(0, Math.max(0, from.pixels - 1));
+    }
+    if (pixelsToTransfer.length === 0) {
+      return { transferredPixels: 0, annexed: false };
+    }
+  }
+
+  const willAnnex = fromId !== sim.playerId && pixelsToTransfer.length >= from.pixels;
+
+  if (willAnnex) {
+    let transferred = 0;
+    for (let idx = 0; idx < TOTAL_PIXELS; idx++) {
+      if (ownerGrid[idx] !== fromId) continue;
+      ownerGrid[idx] = toId;
+      transferred++;
+      const px = idx % MAP_W;
+      const py = Math.floor(idx / MAP_W);
+      if (px < to.bboxMinX) to.bboxMinX = px;
+      if (px > to.bboxMaxX) to.bboxMaxX = px;
+      if (py < to.bboxMinY) to.bboxMinY = py;
+      if (py > to.bboxMaxY) to.bboxMaxY = py;
+    }
+    to.pixels += transferred;
+    to.defenses.push(...from.defenses);
+    to.barracks.push(...from.barracks);
+    to.antiNukes.push(...from.antiNukes);
+    to.ports.push(...from.ports);
+
+    from.alive = false;
+    from.pixels = 0;
+    from.ports = [];
+    from.defenses = [];
+    from.antiNukes = [];
+    from.barracks = [];
+    from.annexedById = toId;
+    from.rebelUnrest = 0;
+
+    for (const other of sim.countries) {
+      if (!other.alive && other.annexedById === fromId) {
+        other.annexedById = toId;
+      }
+    }
+
+    to.goldMines = Math.min(
+      MAX_GOLD_MINES_TOTAL,
+      to.goldMines + Math.min(4, Math.max(1, Math.floor(from.goldMines * 0.5)))
+    );
+    to.cities = Math.min(
+      MAX_CITIES_TOTAL,
+      to.cities + Math.min(5, Math.max(1, Math.floor(from.cities * 0.5)))
+    );
+
+    for (let j = 0; j < N_COUNTRIES; j++) {
+      sim.treaties[idxPair(fromId, j)] = 0;
+      sim.treaties[idxPair(j, fromId)] = 0;
+    }
+    sim.wars = sim.wars.filter((war) => war.a !== fromId && war.b !== fromId);
+    sim.invasions = sim.invasions.filter(
+      (inv) => inv.attackerId !== fromId && inv.defenderId !== fromId
+    );
+    if (sim.diplomaticOffers.length > 0) {
+      sim.diplomaticOffers = sim.diplomaticOffers.filter(
+        (o) => o.fromCountryId !== fromId && o.toCountryId !== fromId
+      );
+    }
+
+    // Update land neighbors for recipient
+    for (const nb of sim.mapData.landNeighbors[fromId]) {
+      if (nb !== toId && nb >= 0) {
+        sim.mapData.landNeighbors[toId].add(nb);
+        sim.mapData.landNeighbors[nb].add(toId);
+      }
+    }
+
+    sim.dirtyPixels = true;
+    soundEngine.playAnnexation(toId === sim.playerId);
+    return { transferredPixels: transferred, annexed: true };
+  }
+
+  // Exact partial transfer
+  let transferred = 0;
+  let capitalWasTransferred = false;
+  for (const idx of pixelsToTransfer) {
+    if (ownerGrid[idx] !== fromId) continue;
+    ownerGrid[idx] = toId;
+    from.pixels = Math.max(0, from.pixels - 1);
+    to.pixels++;
+    transferred++;
+    if (idx === capIdx) {
+      capitalWasTransferred = true;
+    }
+    const px = idx % MAP_W;
+    const py = Math.floor(idx / MAP_W);
+    if (px < to.bboxMinX) to.bboxMinX = px;
+    if (px > to.bboxMaxX) to.bboxMaxX = px;
+    if (py < to.bboxMinY) to.bboxMinY = py;
+    if (py > to.bboxMaxY) to.bboxMaxY = py;
+  }
+
+  if (transferred === 0) return { transferredPixels: 0, annexed: false };
+
+  // Update landNeighbors around every newly transferred pixel so borders remain accurate
+  for (const idx of pixelsToTransfer) {
+    const px = idx % MAP_W;
+    const py = Math.floor(idx / MAP_W);
+    const adj = [
+      px > 0 ? ownerGrid[idx - 1] : -1,
+      px + 1 < MAP_W ? ownerGrid[idx + 1] : -1,
+      py > 0 ? ownerGrid[idx - MAP_W] : -1,
+      py + 1 < MAP_H ? ownerGrid[idx + MAP_W] : -1,
+    ];
+    for (const nb of adj) {
+      if (nb >= 0 && nb !== toId) {
+        sim.mapData.landNeighbors[toId].add(nb);
+        sim.mapData.landNeighbors[nb].add(toId);
+      }
+    }
+  }
+
+  // Recompute giver's bounding box & relocate capital if the old capital pixel was transferred
+  let minX = MAP_W;
+  let maxX = 0;
+  let minY = MAP_H;
+  let maxY = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let remCount = 0;
+  for (let idx = 0; idx < TOTAL_PIXELS; idx++) {
+    if (ownerGrid[idx] !== fromId) continue;
+    const px = idx % MAP_W;
+    const py = Math.floor(idx / MAP_W);
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+    sumX += px;
+    sumY += py;
+    remCount++;
+  }
+  from.pixels = remCount;
+  if (remCount > 0 && minX <= maxX && minY <= maxY) {
+    from.bboxMinX = minX;
+    from.bboxMaxX = maxX;
+    from.bboxMinY = minY;
+    from.bboxMaxY = maxY;
+    if (capitalWasTransferred) {
+      const cx = sumX / remCount;
+      const cy = sumY / remCount;
+      let bestDist = Infinity;
+      let bestX = minX;
+      let bestY = minY;
+      for (let idx = 0; idx < TOTAL_PIXELS; idx++) {
+        if (ownerGrid[idx] !== fromId) continue;
+        const px = idx % MAP_W;
+        const py = Math.floor(idx / MAP_W);
+        const d = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+        if (d < bestDist) {
+          bestDist = d;
+          bestX = px;
+          bestY = py;
+        }
+      }
+      from.capitalX = bestX;
+      from.capitalY = bestY;
+    }
+  }
+
+  // Move any structures standing on transferred pixels
+  const keepDef: typeof from.defenses = [];
+  for (const d of from.defenses) {
+    if (ownerGrid[d.y * MAP_W + d.x] === toId) to.defenses.push(d);
+    else keepDef.push(d);
+  }
+  from.defenses = keepDef;
+
+  const keepBar: typeof from.barracks = [];
+  for (const b of from.barracks) {
+    if (ownerGrid[b.y * MAP_W + b.x] === toId) to.barracks.push(b);
+    else keepBar.push(b);
+  }
+  from.barracks = keepBar;
+
+  const keepAnti: typeof from.antiNukes = [];
+  for (const a of from.antiNukes) {
+    if (ownerGrid[a.y * MAP_W + a.x] === toId) to.antiNukes.push(a);
+    else keepAnti.push(a);
+  }
+  from.antiNukes = keepAnti;
+
+  const keepPorts: typeof from.ports = [];
+  for (const p of from.ports) {
+    if (ownerGrid[p.y * MAP_W + p.x] === toId) to.ports.push(p);
+    else keepPorts.push(p);
+  }
+  from.ports = keepPorts;
+
+  sim.dirtyPixels = true;
+  return { transferredPixels: transferred, annexed: false };
+}
+
 function placeDiplomaticStructures(
   sim: SimulationState,
   countryId: number,
@@ -4962,7 +5269,8 @@ export function applyDiplomaticMeetingOutcome(
   sim: SimulationState,
   actorId: number,
   targetId: number,
-  outcome: DiplomaticMeetingOutcome
+  outcome: DiplomaticMeetingOutcome,
+  drawnTerritory?: DrawnTerritoryTransferPayload
 ): AppliedMeetingResult {
   const actor = sim.countries[actorId];
   const target = sim.countries[targetId];
@@ -4988,9 +5296,28 @@ export function applyDiplomaticMeetingOutcome(
     addRelation(sim, actorId, targetId, clampedDelta);
   }
 
-  // 2. Financial transfers (clamped to realistic live balances + sovereign credit backing for AI aid)
+  // Check if a drawn territory demand requires payment that the player cannot afford
+  const hasDrawnProposal = Boolean(drawnTerritory && drawnTerritory.pixels.length > 0);
+  const drawnDemandAccepted =
+    hasDrawnProposal &&
+    drawnTerritory!.mode === 'demand' &&
+    Boolean(outcome.drawnTerritoryAccepted);
+  const drawnGiftAccepted =
+    hasDrawnProposal &&
+    drawnTerritory!.mode === 'gift' &&
+    Boolean(outcome.drawnTerritoryAccepted);
+
   const rawPayToTarget = Math.max(0, Math.round(outcome.moneyTransferToTarget || 0));
-  if (rawPayToTarget > 0) {
+  let demandPaymentOk = true;
+  if (drawnDemandAccepted && rawPayToTarget > 0 && Math.floor(actor.money) < rawPayToTarget) {
+    demandPaymentOk = false;
+    appliedEffects.push(
+      `No se transfirió el territorio exigido porque necesitabas $${rawPayToTarget.toLocaleString('es-ES')} (disponible: $${Math.floor(actor.money).toLocaleString('es-ES')}).`
+    );
+  }
+
+  // 2. Financial transfers (clamped to realistic live balances + sovereign credit backing for AI aid/purchase)
+  if (rawPayToTarget > 0 && (!drawnDemandAccepted || demandPaymentOk)) {
     const actualPay = Math.min(rawPayToTarget, Math.max(0, Math.floor(actor.money)));
     if (actualPay > 0) {
       actor.money -= actualPay;
@@ -5003,18 +5330,26 @@ export function applyDiplomaticMeetingOutcome(
 
   const rawPayToPlayer = Math.max(0, Math.round(outcome.moneyTransferToPlayer || 0));
   if (rawPayToPlayer > 0) {
-    const maxAidCapacity = Math.max(
-      600,
-      Math.floor(Math.max(0, target.money) * 0.65),
-      Math.round(Math.max(0, target.netIncome) * 3)
-    );
+    const maxAidCapacity = drawnGiftAccepted
+      ? Math.max(
+          800,
+          Math.floor(Math.max(0, target.money)),
+          Math.round(Math.max(0, target.netIncome) * 5)
+        )
+      : Math.max(
+          600,
+          Math.floor(Math.max(0, target.money) * 0.65),
+          Math.round(Math.max(0, target.netIncome) * 3)
+        );
     const actualGrant = Math.min(rawPayToPlayer, maxAidCapacity);
     if (actualGrant > 0) {
       const deductedFromCash = Math.min(Math.max(0, target.money), actualGrant);
       target.money = Math.max(0, target.money - deductedFromCash);
       actor.money += actualGrant;
       appliedEffects.push(
-        `${targetName} envió $${actualGrant.toLocaleString('es-ES')} en ayuda financiera a ${actorName}.`
+        drawnGiftAccepted
+          ? `${targetName} pagó $${actualGrant.toLocaleString('es-ES')} a ${actorName} por el territorio cedido.`
+          : `${targetName} envió $${actualGrant.toLocaleString('es-ES')} en ayuda financiera a ${actorName}.`
       );
       if (actorId === sim.playerId) soundEngine.playMoneyEarned(false);
     }
@@ -5121,9 +5456,48 @@ export function applyDiplomaticMeetingOutcome(
     }
   }
 
-  // 5. Territory cessions & peaceful annexation (mutates ownerGrid on the world map!)
-  const rawTerrToPlayer = Math.max(0, Math.min(100, Math.round(outcome.territoryPctToPlayer || 0)));
+  // 5. Exact drawn territory transfer OR generic territory cessions & peaceful annexation
   let targetWasAnnexed = false;
+  let exactDrawnTransferred = false;
+
+  if (drawnDemandAccepted && demandPaymentOk && drawnTerritory && target.alive) {
+    const res = transferExactTerritoryPixels(sim, targetId, actorId, drawnTerritory.pixels);
+    if (res.transferredPixels > 0) {
+      exactDrawnTransferred = true;
+      const km2 = (res.transferredPixels * 100).toLocaleString('es-ES');
+      if (res.annexed) {
+        targetWasAnnexed = true;
+        appliedEffects.push(
+          `¡Anexión diplomática! ${targetName} cedió todo el territorio dibujado (${km2} km²) y pasó a formar parte de ${actorName}.`
+        );
+      } else {
+        appliedEffects.push(
+          `${targetName} cedió exactamente el territorio dibujado (${km2} km²) a ${actorName} en el mapa.`
+        );
+        if (actorId === sim.playerId) soundEngine.playTreaty();
+      }
+    }
+  } else if (drawnGiftAccepted && drawnTerritory && target.alive) {
+    const res = transferExactTerritoryPixels(sim, actorId, targetId, drawnTerritory.pixels);
+    if (res.transferredPixels > 0) {
+      exactDrawnTransferred = true;
+      const km2 = (res.transferredPixels * 100).toLocaleString('es-ES');
+      appliedEffects.push(
+        `${actorName} entregó exactamente el territorio dibujado (${km2} km²) a ${targetName} en el mapa.`
+      );
+      if (actorId === sim.playerId) soundEngine.playTreaty();
+    }
+  } else if (hasDrawnProposal && !outcome.drawnTerritoryAccepted) {
+    appliedEffects.push(
+      drawnTerritory!.mode === 'demand'
+        ? `${targetName} no cedió el territorio dibujado.`
+        : `${targetName} rechazó la transferencia del territorio dibujado.`
+    );
+  }
+
+  const rawTerrToPlayer = exactDrawnTransferred
+    ? 0
+    : Math.max(0, Math.min(100, Math.round(outcome.territoryPctToPlayer || 0)));
   if (rawTerrToPlayer > 0 && target.alive) {
     const res = transferDiplomaticTerritory(sim, targetId, actorId, rawTerrToPlayer, true);
     if (res.transferredPixels > 0) {
@@ -5141,7 +5515,9 @@ export function applyDiplomaticMeetingOutcome(
     }
   }
 
-  const rawTerrToTarget = Math.max(0, Math.min(60, Math.round(outcome.territoryPctToTarget || 0)));
+  const rawTerrToTarget = exactDrawnTransferred
+    ? 0
+    : Math.max(0, Math.min(60, Math.round(outcome.territoryPctToTarget || 0)));
   if (rawTerrToTarget > 0 && target.alive && !targetWasAnnexed) {
     const res = transferDiplomaticTerritory(sim, actorId, targetId, rawTerrToTarget, false);
     if (res.transferredPixels > 0) {

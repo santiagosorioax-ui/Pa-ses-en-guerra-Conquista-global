@@ -24,6 +24,17 @@ export interface CameraView {
   zoom: number; // 1 = fit width
 }
 
+export interface TerritoryDrawConfig {
+  mode: 'demand' | 'gift';
+  sourceOwnerId: number;
+  targetId: number;
+  tool: 'draw' | 'erase' | 'pan';
+  brushRadius: number;
+  pixelsRef: React.MutableRefObject<Set<number>>;
+  revision: number;
+  onPixelsChanged: () => void;
+}
+
 interface WorldMapCanvasProps {
   simRef: React.MutableRefObject<SimulationState>;
   renderTick: number;
@@ -45,6 +56,7 @@ interface WorldMapCanvasProps {
   onLaunchNuke: (mx: number, my: number) => void;
   onCancelLaunchNuke: () => void;
   empireHighlight?: EmpireHighlightConfig | null;
+  territoryDraw?: TerritoryDrawConfig | null;
 }
 
 export function WorldMapCanvas({
@@ -68,10 +80,19 @@ export function WorldMapCanvas({
   onLaunchNuke,
   onCancelLaunchNuke,
   empireHighlight = null,
+  territoryDraw = null,
 }: WorldMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<PixelMapRenderer | null>(null);
+  const drawOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawOverlayKeyRef = useRef<string>('');
+  const paintingRef = useRef<{ active: boolean; lastMx: number; lastMy: number }>({
+    active: false,
+    lastMx: -1,
+    lastMy: -1,
+  });
+  const lastDrawNotifyMsRef = useRef<number>(0);
 
   const camRef = useRef<CameraView>({ x: MAP_W / 2, y: MAP_H / 2, zoom: 1.0 });
   const keysPressedRef = useRef<Set<string>>(new Set());
@@ -102,6 +123,8 @@ export function WorldMapCanvas({
   launchingNukeRef.current = launchingNuke;
   const empireHighlightRef = useRef<EmpireHighlightConfig | null>(empireHighlight);
   empireHighlightRef.current = empireHighlight;
+  const territoryDrawRef = useRef<TerritoryDrawConfig | null>(territoryDraw);
+  territoryDrawRef.current = territoryDraw;
   const nukeAnimStartRef = useRef<Map<number, number>>(new Map());
   const interceptAnimStartRef = useRef<Map<number, number>>(new Map());
 
@@ -227,6 +250,72 @@ export function WorldMapCanvas({
 
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(renderer.offscreenCanvas, offsetX, offsetY, drawW, drawH);
+
+      // Render Drawn Territory Selection Overlay (pixel-exact) when active
+      const activeDraw = territoryDrawRef.current;
+      if (activeDraw && typeof document !== 'undefined') {
+        if (!drawOverlayCanvasRef.current) {
+          const ov = document.createElement('canvas');
+          ov.width = MAP_W;
+          ov.height = MAP_H;
+          drawOverlayCanvasRef.current = ov;
+        }
+        const ovCanvas = drawOverlayCanvasRef.current;
+        const ovKey = `${activeDraw.mode}:${activeDraw.sourceOwnerId}:${activeDraw.revision}:${activeDraw.pixelsRef.current.size}`;
+        if (drawOverlayKeyRef.current !== ovKey) {
+          drawOverlayKeyRef.current = ovKey;
+          const ovCtx = ovCanvas.getContext('2d');
+          if (ovCtx) {
+            const img = ovCtx.createImageData(MAP_W, MAP_H);
+            const data = img.data;
+            const drawnSet = activeDraw.pixelsRef.current;
+            const srcOwner = activeDraw.sourceOwnerId;
+            const isDemand = activeDraw.mode === 'demand';
+            for (const idx of drawnSet) {
+              if (sim.ownerGrid[idx] !== srcOwner) continue;
+              const px = idx % MAP_W;
+              const py = (idx - px) / MAP_W;
+              const isEdge =
+                px === 0 ||
+                px === MAP_W - 1 ||
+                py === 0 ||
+                py === MAP_H - 1 ||
+                !drawnSet.has(idx - 1) ||
+                !drawnSet.has(idx + 1) ||
+                !drawnSet.has(idx - MAP_W) ||
+                !drawnSet.has(idx + MAP_W);
+              const off = idx * 4;
+              if (isDemand) {
+                if (isEdge) {
+                  data[off] = 254;
+                  data[off + 1] = 240;
+                  data[off + 2] = 138;
+                  data[off + 3] = 250;
+                } else {
+                  data[off] = 245;
+                  data[off + 1] = 158;
+                  data[off + 2] = 11;
+                  data[off + 3] = 175;
+                }
+              } else {
+                if (isEdge) {
+                  data[off] = 167;
+                  data[off + 1] = 243;
+                  data[off + 2] = 208;
+                  data[off + 3] = 250;
+                } else {
+                  data[off] = 16;
+                  data[off + 1] = 185;
+                  data[off + 2] = 129;
+                  data[off + 3] = 175;
+                }
+              }
+            }
+            ovCtx.putImageData(img, 0, 0);
+          }
+        }
+        ctx.drawImage(ovCanvas, offsetX, offsetY, drawW, drawH);
+      }
 
       // Draw pixel-art grid subtly when zoomed deep
       if (scale >= 6) {
@@ -890,6 +979,37 @@ export function WorldMapCanvas({
         }
       }
 
+      // Draw Live Territory Brush Preview under Cursor when drawing/erasing territory
+      if (
+        territoryDrawRef.current &&
+        territoryDrawRef.current.tool !== 'pan' &&
+        hoverMapPosRef.current
+      ) {
+        const { mx, my } = hoverMapPosRef.current;
+        if (mx >= 0 && mx < MAP_W && my >= 0 && my < MAP_H) {
+          const td = territoryDrawRef.current;
+          const px = offsetX + (mx + 0.5) * scale;
+          const py = offsetY + (my + 0.5) * scale;
+          const rPx = Math.max(4, (td.brushRadius + 0.5) * scale);
+          const isErase = td.tool === 'erase';
+          const isDemand = td.mode === 'demand';
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(px, py, rPx, 0, Math.PI * 2);
+          ctx.fillStyle = isErase
+            ? 'rgba(239, 68, 68, 0.18)'
+            : isDemand
+              ? 'rgba(251, 191, 36, 0.22)'
+              : 'rgba(16, 185, 129, 0.22)';
+          ctx.fill();
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 1.75;
+          ctx.strokeStyle = isErase ? '#F87171' : isDemand ? '#FDE047' : '#34D399';
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
       // Draw Capital Markers & Country Names when zoomed in
       for (const c of sim.countries) {
         if (!c.alive) continue;
@@ -1048,6 +1168,66 @@ export function WorldMapCanvas({
     return bestId;
   };
 
+  const stampTerritoryBrush = (mx: number, my: number): boolean => {
+    const td = territoryDrawRef.current;
+    if (!td || td.tool === 'pan') return false;
+    const sim = simRef.current;
+    const r = Math.max(1, Math.round(td.brushRadius));
+    const r2 = r * r;
+    const srcOwner = td.sourceOwnerId;
+    const set = td.pixelsRef.current;
+    const isErase = td.tool === 'erase';
+    let changed = false;
+
+    const minY = Math.max(0, my - r);
+    const maxY = Math.min(MAP_H - 1, my + r);
+    const minX = Math.max(0, mx - r);
+    const maxX = Math.min(MAP_W - 1, mx + r);
+
+    for (let py = minY; py <= maxY; py++) {
+      const dy = py - my;
+      const dy2 = dy * dy;
+      const rowOffset = py * MAP_W;
+      for (let px = minX; px <= maxX; px++) {
+        const dx = px - mx;
+        if (dx * dx + dy2 > r2) continue;
+        const idx = rowOffset + px;
+        if (sim.ownerGrid[idx] !== srcOwner) continue;
+        if (isErase) {
+          if (set.delete(idx)) changed = true;
+        } else {
+          if (!set.has(idx)) {
+            set.add(idx);
+            changed = true;
+          }
+        }
+      }
+    }
+    return changed;
+  };
+
+  const paintTerritoryStroke = (x0: number, y0: number, x1: number, y1: number) => {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy)));
+    let anyChanged = false;
+    for (let i = 0; i <= steps; i++) {
+      const mx = Math.round(x0 + (dx * i) / steps);
+      const my = Math.round(y0 + (dy * i) / steps);
+      if (stampTerritoryBrush(mx, my)) {
+        anyChanged = true;
+      }
+    }
+    if (anyChanged) {
+      drawOverlayKeyRef.current = '';
+      const now = performance.now();
+      if (now - lastDrawNotifyMsRef.current >= 45) {
+        lastDrawNotifyMsRef.current = now;
+        territoryDrawRef.current?.onPixelsChanged();
+      }
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1060,9 +1240,20 @@ export function WorldMapCanvas({
         startDist: Math.max(1, dist),
         startZoom: camRef.current.zoom,
       };
+      paintingRef.current.active = false;
       dragRef.current.active = false;
       dragRef.current.moved = true;
       return;
+    }
+
+    const td = territoryDrawRef.current;
+    if (td && td.tool !== 'pan' && (e.button === 0 || e.pointerType === 'touch')) {
+      const pos = screenToMapPixel(e.clientX, e.clientY);
+      if (pos) {
+        paintingRef.current = { active: true, lastMx: pos.mx, lastMy: pos.my };
+        paintTerritoryStroke(pos.mx, pos.my, pos.mx, pos.my);
+        return;
+      }
     }
 
     dragRef.current = {
@@ -1108,6 +1299,23 @@ export function WorldMapCanvas({
       return;
     }
 
+    if (paintingRef.current.active && territoryDrawRef.current) {
+      const pos = screenToMapPixel(e.clientX, e.clientY);
+      if (pos) {
+        hoverMapPosRef.current = { mx: pos.mx, my: pos.my };
+        paintTerritoryStroke(
+          paintingRef.current.lastMx,
+          paintingRef.current.lastMy,
+          pos.mx,
+          pos.my
+        );
+        paintingRef.current.lastMx = pos.mx;
+        paintingRef.current.lastMy = pos.my;
+      }
+      setHoverInfo(null);
+      return;
+    }
+
     if (dragRef.current.active) {
       const dx = e.clientX - dragRef.current.startX;
       const dy = e.clientY - dragRef.current.startY;
@@ -1131,6 +1339,10 @@ export function WorldMapCanvas({
     const pos = screenToMapPixel(e.clientX, e.clientY);
     if (!pos) return;
     hoverMapPosRef.current = { mx: pos.mx, my: pos.my };
+    if (territoryDrawRef.current) {
+      setHoverInfo(null);
+      return;
+    }
     const cid = getCountryAt(pos.mx, pos.my);
     hoveredIdRef.current = cid;
     if (cid !== null) {
@@ -1146,9 +1358,21 @@ export function WorldMapCanvas({
       pinchStateRef.current.active = false;
     }
 
+    if (paintingRef.current.active) {
+      paintingRef.current.active = false;
+      drawOverlayKeyRef.current = '';
+      territoryDrawRef.current?.onPixelsChanged();
+      return;
+    }
+
     const wasMoved = dragRef.current.moved;
     dragRef.current.active = false;
     if (wasMoved) return;
+
+    // While in territory drawing mode (even with Pan tool), taps don't open foreign popups
+    if (territoryDrawRef.current) {
+      return;
+    }
 
     if (e.button === 2) {
       if (launchingNukeRef.current) {
@@ -1246,9 +1470,13 @@ export function WorldMapCanvas({
       <canvas
         ref={canvasRef}
         className={`w-full h-full block pixelated touch-none ${
-          placingDefense || placingAntiNuke || placingBarracks || launchingNuke
-            ? 'cursor-cell'
-            : 'cursor-crosshair'
+          territoryDraw
+            ? territoryDraw.tool === 'pan'
+              ? 'cursor-grab'
+              : 'cursor-crosshair'
+            : placingDefense || placingAntiNuke || placingBarracks || launchingNuke
+              ? 'cursor-cell'
+              : 'cursor-crosshair'
         }`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -1256,12 +1484,14 @@ export function WorldMapCanvas({
         onPointerCancel={(e) => {
           activePointersRef.current.delete(e.pointerId);
           if (activePointersRef.current.size < 2) pinchStateRef.current.active = false;
+          paintingRef.current.active = false;
           dragRef.current.active = false;
         }}
         onPointerLeave={() => {
           hoveredIdRef.current = null;
           hoverMapPosRef.current = null;
           setHoverInfo(null);
+          paintingRef.current.active = false;
           dragRef.current.active = false;
         }}
         onWheel={handleWheel}

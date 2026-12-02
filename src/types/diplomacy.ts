@@ -25,6 +25,24 @@ export interface DiplomaticNationSnapshot {
   enemies: string[];
 }
 
+export type TerritoryProposalMode = 'demand' | 'gift';
+
+export interface TerritoryProposalContext {
+  mode: TerritoryProposalMode;
+  drawnPixelsCount: number;
+  drawnAreaKm2: number;
+  drawnPctOfSource: number; // 0..100
+  includesCapital: boolean;
+  estimatedFairValue: number;
+  playerProposedPrice: number; // Used in 'gift' mode ($0 = free gift)
+  revisionCount: number;
+}
+
+export interface DrawnTerritoryTransferPayload {
+  mode: TerritoryProposalMode;
+  pixels: number[];
+}
+
 export interface DiplomaticMeetingContext {
   player: DiplomaticNationSnapshot;
   target: DiplomaticNationSnapshot;
@@ -35,6 +53,7 @@ export interface DiplomaticMeetingContext {
   dateLabel: string;
   globalTension: number;
   aliveCountryNames: string[];
+  territoryProposal?: TerritoryProposalContext;
 }
 
 export type DiplomaticTreatyAction =
@@ -56,6 +75,7 @@ export interface DiplomaticMeetingOutcome {
   moneyTransferToPlayer: number;
   soldiersTransferToPlayer: number;
   soldiersTransferToTarget: number;
+  drawnTerritoryAccepted?: boolean;
   territoryPctToPlayer?: number; // 0..100 (100 = peaceful annexation / total surrender)
   territoryPctToTarget?: number; // 0..60
   goldMinesToPlayer?: number; // 0..5

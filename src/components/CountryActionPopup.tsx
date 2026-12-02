@@ -5,11 +5,13 @@ import {
   Coins,
   Eye,
   Flame,
+  Gift,
   GitFork,
   Globe,
   Handshake,
   Lock,
   MessageSquare,
+  PenTool,
   Radar,
   Radiation,
   Shield,
@@ -53,6 +55,8 @@ interface CountryActionPopupProps {
   onOpenCountryTree: (countryId: number) => void;
   onStartMeeting: (targetId: number) => void;
   onStartMultilateralSummit?: (targetId: number) => void;
+  onStartDemandTerritory?: (targetId: number) => void;
+  onStartGiftTerritory?: (targetId: number) => void;
   onStartNukeTarget: () => void;
 }
 
@@ -81,6 +85,8 @@ export function CountryActionPopup({
   onOpenCountryTree,
   onStartMeeting,
   onStartMultilateralSummit,
+  onStartDemandTerritory,
+  onStartGiftTerritory,
   onStartNukeTarget,
 }: CountryActionPopupProps) {
   const [feedback, setFeedback] = useState<{
@@ -89,9 +95,11 @@ export function CountryActionPopup({
     needsPort?: boolean;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [giftMoneyInput, setGiftMoneyInput] = useState<string>('1000');
 
   useEffect(() => {
     setFeedback(null);
+    setGiftMoneyInput('1000');
   }, [targetId]);
 
   const player = sim.countries[sim.playerId];
@@ -188,8 +196,30 @@ export function CountryActionPopup({
     void runAction({ type: 'build_port', towardsId: target.id });
   };
 
-  const handleSendMoney = (points: number) => {
-    void runAction({ type: 'send_gift', targetId: target.id, points });
+  const parsedGiftMoney = Math.max(0, Math.floor(Number(giftMoneyInput) || 0));
+  const remainingRelPoints = Math.max(0, 100 - rel);
+  const maxUsefulGiftMoney = remainingRelPoints * giftMoneyPerRel;
+  const previewGiftPoints = Math.min(
+    remainingRelPoints,
+    Math.floor(parsedGiftMoney / giftMoneyPerRel)
+  );
+  const previewEffectiveGiftMoney =
+    parsedGiftMoney > maxUsefulGiftMoney ? maxUsefulGiftMoney : parsedGiftMoney;
+  const maxAffordableRelPoints = Math.min(
+    remainingRelPoints,
+    Math.floor(player.money / giftMoneyPerRel)
+  );
+  const maxSpendPreview =
+    maxAffordableRelPoints < Math.floor(player.money / giftMoneyPerRel)
+      ? Math.min(Math.floor(player.money), maxAffordableRelPoints * giftMoneyPerRel)
+      : Math.floor(player.money);
+
+  const handleSendCustomMoney = () => {
+    void runAction({ type: 'send_gift', targetId: target.id, money: parsedGiftMoney });
+  };
+
+  const handleSendMaxMoney = () => {
+    void runAction({ type: 'send_gift', targetId: target.id, sendMax: true });
   };
 
   const comparisonRows = [
@@ -419,9 +449,35 @@ export function CountryActionPopup({
                         <span>Cumbre Multilateral (3–4 países)</span>
                       </button>
                     )}
+
+                    {!humanOwner && (onStartDemandTerritory || onStartGiftTerritory) && (
+                      <div className="grid grid-cols-2 gap-2">
+                        {onStartDemandTerritory && (
+                          <button
+                            type="button"
+                            onClick={() => onStartDemandTerritory(target.id)}
+                            className="min-h-[42px] px-3 py-2 bg-orange-950/75 hover:bg-orange-900/80 border border-orange-500/75 text-orange-200 font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                          >
+                            <PenTool className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <span>Exigir territorio</span>
+                          </button>
+                        )}
+                        {onStartGiftTerritory && (
+                          <button
+                            type="button"
+                            disabled={player.pixels <= 1}
+                            onClick={() => onStartGiftTerritory(target.id)}
+                            className="min-h-[42px] px-3 py-2 bg-emerald-950/75 hover:bg-emerald-900/80 disabled:opacity-45 border border-emerald-500/75 text-emerald-200 font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                          >
+                            <Gift className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span>Regalar territorio</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <span className="text-[11px] font-mono-num text-slate-400 text-center lg:text-right">
-                    Reunión 1 a 1: relación ≥ {MIN_MEETING_RELATION}/100 · Cumbre y Espionaje siempre activos
+                    Reunión 1 a 1: relación ≥ {MIN_MEETING_RELATION}/100 · Territorio y Espionaje siempre activos
                   </span>
                 </div>
               </section>
@@ -515,30 +571,105 @@ export function CountryActionPopup({
                     </div>
 
                     {!atWar && (
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-800/80">
-                        <div className="flex items-center gap-2 text-xs text-slate-300">
-                          <Coins className="w-4 h-4 text-amber-400 shrink-0" />
-                          <span>
-                            Enviar ayuda económica (${giftMoneyPerRel.toLocaleString('es-ES')} = +1 relación)
+                      <div className="pt-3 border-t border-slate-800/80 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                          <div className="flex items-center gap-2 text-slate-300">
+                            <Coins className="w-4 h-4 text-amber-400 shrink-0" />
+                            <span>
+                              Enviar dinero (${giftMoneyPerRel.toLocaleString('es-ES')} = +1 relación)
+                            </span>
+                          </div>
+                          <span className="font-mono-num text-[11px] text-slate-400">
+                            Disponible: ${Math.floor(player.money).toLocaleString('es-ES')}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 font-mono-num shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleSendMoney(1)}
-                            disabled={busy || rel >= 100}
-                            className="min-h-[40px] px-3.5 py-2 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                          >
-                            ${giftMoneyPerRel.toLocaleString('es-ES')} (+1)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSendMoney(5)}
-                            disabled={busy || rel >= 100}
-                            className="min-h-[40px] px-3.5 py-2 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                          >
-                            ${(giftMoneyPerRel * 5).toLocaleString('es-ES')} (+5)
-                          </button>
+
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <div className="relative flex-1 min-w-0">
+                            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono-num text-amber-300 font-bold">
+                              $
+                            </span>
+                            <input
+                              type="number"
+                              min={giftMoneyPerRel}
+                              step={giftMoneyPerRel}
+                              inputMode="numeric"
+                              value={giftMoneyInput}
+                              disabled={busy || rel >= 100}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                if (raw === '') {
+                                  setGiftMoneyInput('');
+                                  return;
+                                }
+                                const cleaned = raw.replace(/[^0-9]/g, '');
+                                setGiftMoneyInput(cleaned);
+                              }}
+                              onKeyDown={(e) => {
+                                if (
+                                  e.key === 'Enter' &&
+                                  !busy &&
+                                  rel < 100 &&
+                                  parsedGiftMoney >= giftMoneyPerRel
+                                ) {
+                                  e.preventDefault();
+                                  handleSendCustomMoney();
+                                }
+                              }}
+                              placeholder={`Ej. ${giftMoneyPerRel * 5}`}
+                              aria-label="Cantidad de dinero a enviar para mejorar relación"
+                              className="w-full min-h-[40px] pl-7 pr-3 py-2 bg-[#080F1B] border border-slate-700 focus:border-emerald-500 focus:outline-none text-white text-xs sm:text-sm font-mono-num disabled:opacity-45"
+                            />
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={handleSendCustomMoney}
+                              disabled={
+                                busy ||
+                                rel >= 100 ||
+                                parsedGiftMoney < giftMoneyPerRel ||
+                                player.money < parsedGiftMoney
+                              }
+                              className="flex-1 sm:flex-initial min-h-[40px] px-4 py-2 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-white text-xs font-bold cursor-pointer whitespace-nowrap transition-colors"
+                            >
+                              Enviar{previewGiftPoints > 0 ? ` (+${previewGiftPoints})` : ''}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSendMaxMoney}
+                              disabled={busy || rel >= 100 || maxAffordableRelPoints < 1}
+                              title={`Gastar todo tu dinero disponible ($${maxSpendPreview.toLocaleString('es-ES')}) para subir +${maxAffordableRelPoints} de relación`}
+                              className="min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-extrabold tracking-wide cursor-pointer whitespace-nowrap transition-colors"
+                            >
+                              MAX
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="text-[11px] font-mono-num text-slate-400 flex items-center justify-between gap-2 flex-wrap">
+                          {rel >= 100 ? (
+                            <span className="text-emerald-400">
+                              Relación máxima alcanzada (100/100).
+                            </span>
+                          ) : previewGiftPoints > 0 ? (
+                            <span>
+                              Enviar ${previewEffectiveGiftMoney.toLocaleString('es-ES')} →{' '}
+                              <span className="text-emerald-300 font-semibold">
+                                +{previewGiftPoints} relación
+                              </span>
+                            </span>
+                          ) : (
+                            <span>
+                              Escribe al menos ${giftMoneyPerRel.toLocaleString('es-ES')} para subir +1 relación.
+                            </span>
+                          )}
+                          {rel < 100 && maxAffordableRelPoints > 0 && (
+                            <span className="text-amber-300/90">
+                              MAX: ${maxSpendPreview.toLocaleString('es-ES')} (+{maxAffordableRelPoints} rel.)
+                            </span>
+                          )}
                         </div>
                       </div>
                     )}
