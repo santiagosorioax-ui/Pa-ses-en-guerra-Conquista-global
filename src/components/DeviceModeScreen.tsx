@@ -14,7 +14,6 @@ import {
   RotateCcw,
   Shield,
   Skull,
-  Swords,
 } from 'lucide-react';
 import { COUNTRIES_195 } from '../data/countries195';
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -207,7 +206,11 @@ function ChainLinkOverlay({
           }`}
         >
           <div className="flex items-center gap-1.5">
-            {showLockIcon && <Lock className="w-3.5 h-3.5 text-red-400 shrink-0" />}
+            {showLockIcon && (
+              <Lock
+                className={`w-3.5 h-3.5 shrink-0 ${isCrimson ? 'text-red-400' : 'text-amber-300'}`}
+              />
+            )}
             <span className="font-mono-num text-sm sm:text-base font-extrabold tracking-wider text-white">
               {label}
             </span>
@@ -313,7 +316,7 @@ export function DeviceModeScreen({
 
       <main className="flex-1 flex items-center justify-center p-4 sm:p-8">
         {choosingDifficulty ? (
-          <div className="w-full max-w-5xl space-y-5">
+          <div className="w-full max-w-3xl space-y-5">
             <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
@@ -337,7 +340,7 @@ export function DeviceModeScreen({
                 Elige el Modo de Juego
               </h2>
               <p className="text-xs sm:text-sm text-slate-400 max-w-xl mx-auto">
-                Selecciona entre la campaña clásica, el desafío extremo del Modo Difícil o el escenario histórico de la Segunda Guerra Mundial (1939).
+                Selecciona entre la campaña clásica o el desafío extremo del Modo Difícil.
               </p>
             </div>
 
@@ -354,7 +357,7 @@ export function DeviceModeScreen({
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
               {/* Modo Normal */}
               <button
                 type="button"
@@ -488,59 +491,6 @@ export function DeviceModeScreen({
                   />
                 )}
               </button>
-
-              {/* Modo Segunda Guerra Mundial (1939) */}
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playSelectCountry();
-                  onStartPlay('ww2');
-                }}
-                className="group text-left bg-[#101C1A] hover:bg-[#152623] border border-emerald-500/75 hover:border-amber-400 p-5 sm:p-6 transition-colors cursor-pointer flex flex-col justify-between gap-4 min-h-[255px]"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="w-12 h-12 bg-emerald-500/15 border border-emerald-400/50 flex items-center justify-center text-emerald-300">
-                      <Swords className="w-6 h-6" />
-                    </div>
-                    <span className="px-2 py-0.5 bg-amber-500/20 border border-amber-400/70 text-[10px] font-mono-num font-bold text-amber-300 uppercase">
-                      1939 · Histórico
-                    </span>
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xl font-extrabold text-emerald-100 group-hover:text-amber-300 transition-colors">
-                        II Guerra Mundial
-                      </span>
-                      <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 bg-amber-500/15 border border-amber-400/70 text-amber-300 uppercase tracking-wider">
-                        BETA
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs sm:text-sm text-slate-300 leading-relaxed">
-                      Comienza el 1 de septiembre de 1939 con las fronteras e imperios de la época. Elige solo entre las potencias que marcaron la guerra.
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 pt-1 text-[10px] font-mono-num text-emerald-100/90">
-                    <div className="bg-[#0B121E]/90 border border-emerald-950/90 px-2 py-1">
-                      Año inicial: 1939
-                    </div>
-                    <div className="bg-[#0B121E]/90 border border-emerald-950/90 px-2 py-1">
-                      26 potencias jugables
-                    </div>
-                    <div className="bg-[#0B121E]/90 border border-emerald-950/90 px-2 py-1">
-                      Imperios y colonias
-                    </div>
-                    <div className="bg-[#0B121E]/90 border border-emerald-950/90 px-2 py-1">
-                      Eje · Aliados · URSS
-                    </div>
-                  </div>
-                </div>
-
-                <div className="pt-2.5 border-t border-emerald-950/80 flex items-center justify-between text-xs font-bold text-emerald-300 group-hover:text-amber-300 transition-colors">
-                  <span>1 Sep 1939 · Desbloqueado</span>
-                  <span>Entrar →</span>
-                </div>
-              </button>
             </div>
           </div>
         ) : (
@@ -594,11 +544,6 @@ export function DeviceModeScreen({
                         {lastCampaign.difficulty === 'hard' && (
                           <span className="text-[9px] font-mono-num font-bold px-1.5 py-0.5 bg-red-950/90 border border-red-500/70 text-red-300 uppercase">
                             Difícil
-                          </span>
-                        )}
-                        {lastCampaign.difficulty === 'ww2' && (
-                          <span className="text-[9px] font-mono-num font-bold px-1.5 py-0.5 bg-emerald-950/90 border border-amber-400/70 text-amber-300 uppercase">
-                            II GM · 1939
                           </span>
                         )}
                         <span className="inline-flex items-center gap-1 text-[10px] font-mono-num px-1.5 py-0.5 bg-[#0B121E] border border-slate-700 text-slate-300">
@@ -664,49 +609,50 @@ export function DeviceModeScreen({
                       Jugar
                     </div>
                     <p className="mt-1 text-xs sm:text-sm text-slate-300 leading-relaxed">
-                      Elige Modo Normal, Modo Difícil o II Guerra Mundial (1939), comanda tu nación y conquista el mapa.
+                      Elige entre Modo Normal o Modo Difícil, comanda tu nación y conquista el mapa mundial.
                     </p>
                   </div>
                 </div>
 
                 <div className="pt-2.5 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-amber-400">
-                  <span>Normal · Difícil · 1939</span>
+                  <span>Normal · Difícil</span>
                   <span>Entrar →</span>
                 </div>
               </button>
 
-              {/* Botón Online — Multijugador en vivo disponible */}
+              {/* Botón Online — Bloqueado con cadenas (En desarrollo) */}
               <button
                 type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  onPressOnline();
-                }}
-                className="group text-left bg-[#111B2B] hover:bg-[#14253B] border border-emerald-500/75 hover:border-emerald-400 p-5 sm:p-6 transition-colors cursor-pointer flex flex-col justify-between gap-4 min-h-[200px]"
+                disabled
+                aria-disabled="true"
+                title="Modo Online bloqueado · En desarrollo"
+                className="relative overflow-hidden text-left bg-[#0E1624] border border-slate-700/80 p-5 sm:p-6 cursor-not-allowed flex flex-col justify-between gap-4 min-h-[200px]"
               >
-                <div className="space-y-3">
-                  <div className="w-12 h-12 flex items-center justify-center text-emerald-400 bg-emerald-500/15 border border-emerald-500/50">
+                <div className="space-y-3 opacity-50">
+                  <div className="w-12 h-12 flex items-center justify-center text-emerald-400 bg-emerald-500/10 border border-emerald-500/35">
                     <Globe className="w-6 h-6" />
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-xl font-extrabold text-white group-hover:text-emerald-300 transition-colors">
+                      <span className="text-xl font-extrabold text-slate-200">
                         Online
                       </span>
-                      <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 bg-amber-500/15 border border-amber-400/70 text-amber-300 uppercase tracking-wider">
+                      <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 bg-slate-800 border border-slate-600 text-slate-300 uppercase tracking-wider">
                         BETA
                       </span>
                     </div>
-                    <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-300">
+                    <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-400">
                       Multijugador en vivo con amigos en salas privadas de 4 dígitos, guerras, alianzas y rebeliones.
                     </p>
                   </div>
                 </div>
 
-                <div className="pt-2.5 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-emerald-400">
+                <div className="relative z-10 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-slate-400 opacity-75">
                   <span>Salas privadas · 4 dígitos</span>
-                  <span>Entrar →</span>
+                  <span>Bloqueado</span>
                 </div>
+
+                <ChainLinkOverlay label="En desarrollo" showLockIcon variant="default" />
               </button>
             </div>
 

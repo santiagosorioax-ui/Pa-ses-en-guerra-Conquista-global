@@ -297,7 +297,7 @@ export default function App() {
   }, []);
 
   const handlePressOnline = useCallback(() => {
-    setScreen('ONLINE_LOBBY');
+    // Modo Online bloqueado temporalmente (En desarrollo)
   }, []);
 
   const triggerAchievementToast = useCallback((newlyUnlocked: AchievementDef[]) => {
@@ -1132,7 +1132,7 @@ export default function App() {
     simRef.current = sim;
     lastOutcomeRef.current = 'none';
     activeCampaignIdRef.current = `${
-      selectedDifficulty === 'hard' ? 'hard' : selectedDifficulty === 'ww2' ? 'ww2' : 'camp'
+      selectedDifficulty === 'hard' ? 'hard' : 'camp'
     }_${Date.now()}`;
     setSelectedId(countryId);
     setDrawerTab('manage');
@@ -2088,23 +2088,13 @@ export default function App() {
       map.set(cloud.campaignId, {
         ...cloud,
         storageSource: 'cloud',
-        difficulty:
-          cloud.campaignId.startsWith('ww2_') || cloud.year < 2000
-            ? 'ww2'
-            : cloud.campaignId.startsWith('hard_')
-              ? 'hard'
-              : 'normal',
+        difficulty: cloud.campaignId.startsWith('hard_') ? 'hard' : 'normal',
       });
     }
 
     for (const local of localCampaigns) {
       const existingCloud = map.get(local.campaignId);
-      const difficulty: GameDifficulty =
-        local.campaignId.startsWith('ww2_') || local.year < 2000
-          ? 'ww2'
-          : local.campaignId.startsWith('hard_')
-            ? 'hard'
-            : 'normal';
+      const difficulty: GameDifficulty = local.campaignId.startsWith('hard_') ? 'hard' : 'normal';
       if (!existingCloud) {
         map.set(local.campaignId, {
           ...local,

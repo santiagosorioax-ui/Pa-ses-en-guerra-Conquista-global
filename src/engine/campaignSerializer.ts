@@ -535,11 +535,7 @@ export function restoreSimulationFromSnapshot(
   const countries = hydrateCountries(raw.countries as SerializedCountry[], mapData);
   const campIdStr = String(raw.campaignId ?? '');
   const difficulty: GameDifficulty =
-    raw.difficulty === 'ww2' || campIdStr.startsWith('ww2_') || Number(raw.year) < 2000
-      ? 'ww2'
-      : raw.difficulty === 'hard' || campIdStr.startsWith('hard_')
-        ? 'hard'
-        : 'normal';
+    raw.difficulty === 'hard' || campIdStr.startsWith('hard_') ? 'hard' : 'normal';
 
   const restored: SimulationState = {
     playerId: Number(raw.playerId),
